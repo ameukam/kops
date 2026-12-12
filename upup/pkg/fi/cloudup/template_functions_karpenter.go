@@ -34,6 +34,7 @@ import (
 	"k8s.io/kops/pkg/nodelabels"
 	"k8s.io/kops/upup/pkg/fi"
 	"k8s.io/kops/upup/pkg/fi/cloudup/awsup"
+	"k8s.io/kops/upup/pkg/fi/cloudup/awsup/ami"
 	"k8s.io/kops/upup/pkg/fi/fitasks"
 	"sigs.k8s.io/yaml"
 )
@@ -587,7 +588,7 @@ func buildKarpenterAMITerms(image string) ([]karpenterAMITerm, error) {
 	if tokens[0] == "" || tokens[1] == "" {
 		return nil, fmt.Errorf("image %q must be ami-*, ssm:<parameter>, <name>, or <owner>/<name>", image)
 	}
-	return []karpenterAMITerm{{Owner: awsup.ResolveImageOwnerAlias(tokens[0]), Name: tokens[1]}}, nil
+	return []karpenterAMITerm{{Owner: ami.ResolveOwnerAlias(tokens[0]), Name: tokens[1]}}, nil
 }
 
 func (tf *TemplateFunctions) karpenterAssociatePublicIP(ig *kops.InstanceGroup) (*bool, error) {

@@ -96,6 +96,8 @@ Each build directory contains the following hierarchy:
 └── artifacts/
     ├── junit_*.xml            # JUnit test results
     ├── toolbox-dump.yaml      # kops toolbox dump output
+    ├── dump-summary.json      # Current run: health, collection errors, artifact paths
+    ├── cloud-instance-groups.yaml # Group sizes, members and provider provisioning failures
     ├── cluster.yaml           # kops get cluster -o yaml
     ├── instancegroups.yaml    # kops get instancegroups -o yaml
     ├── cluster-info/          # Kubernetes API resource dumps and pod logs
@@ -113,6 +115,7 @@ Each build directory contains the following hierarchy:
     └── {node-name}/           # Per-node directory (one per dumped VM)
         ├── journal.log        # Full systemd journal (journalctl --output=short-precise)
         ├── kern.log           # Kernel log (journalctl -k)
+        ├── var-log-kern.log   # /var/log/kern.log if kern.log already contains journal output
         ├── kubelet.log        # Kubelet service log
         ├── containerd.log     # Container runtime log
         ├── kube-proxy.log     # kube-proxy log
@@ -159,12 +162,112 @@ Each build directory contains the following hierarchy:
         └── dns-controller.log # dns-controller pod logs
 ```
 
+### Start with the summary
+
+For a failed `Up` or a missing API server, check `dump-summary.json` before
+searching individual log files. For example, from the artifacts directory:
+
+```sh
+jq '{schemaVersion, nodeCoverage, nodeCounts, bastion, errors, truncated}' dump-summary.json
+jq '.cloudInstanceGroups[] | select(.instances < .target or .registered < .target or .failures != null)' dump-summary.json
+jq '.nodes[] | select(.status != "dumped")' dump-summary.json
+jq '.kubernetes.unhealthyPods[] | [.namespace, .name, .reason, .restarts, .logDirectory]' dump-summary.json
+```
+
+Schema version 1 includes:
+
+- `cloudInstanceGroups`: compare target, launched, registered and needs-update
+  counts. `registered` depends on Kubernetes API visibility. Look up provisioning
+  failures in `cloud-instance-groups.yaml` for timestamps and per-instance details.
+- `nodeCoverage`: every discovered target is either `attempted` or `skipped`.
+  `authenticated` counts attempts that confirmed SSH access to the node, not
+  just its bastion. `partial` is the subset that authenticated but failed to
+  finish collection. `failed` counts attempts without confirmed access, even
+  if canceled or a serial console was saved. `skippedByReason` counts nodes
+  that never started SSH. If `discovered` is zero, check `errors` for
+  inventory failures before concluding that the cluster has no nodes.
+- `nodes` and `nodeCounts`: `dumped` means the SSH batch completed, `partial`
+  means it reached the host but collection was incomplete, and `console-only`
+  means only the serial console was saved. Without a console, an unsuccessful
+  SSH attempt is `unreachable` or `canceled`; a node not attempted is `skipped`.
+  Check each node's `ssh.skipReason` for limits, unavailable credentials,
+  missing addresses or accounts, directory conflicts, and cancellation.
+- `kubernetes`: counts of namespaces and objects written, counts by resource,
+  and unhealthy or restarting pods. `logDirectory` is the expected path;
+  it may be absent if no stream returned data. Logs interrupted mid-download
+  retain their readable prefix. Check `errors` for gaps before interpreting
+  missing files as healthy components.
+- `artifacts`: top-level files and directories written by this dump, not files
+  left by an earlier job or created separately by the runner.
+
+Detail lists are bounded (500 nodes, 100 pods, 100 groups, five failure
+messages per group, 100 resource types and 100 distinct errors). If `truncated`
+is true, consult the full artifacts. `nodeCoverage`, `nodeCounts` and total object counts
+include entries beyond the detail limits. The summary is replaced atomically
+at the end of collection. Use a fresh directory for each run: previous log
+files are not removed when the directory is reused.
+
+To collect the same diagnostics locally:
+
+```sh
+kops toolbox dump --name "$CLUSTER" --dir "$ARTIFACTS" --k8s-resources > "$ARTIFACTS/toolbox-dump.yaml"
+```
+
+Create `$ARTIFACTS` first for shell redirection. Without `--dir`, stdout
+contains only the cloud inventory. `-o json` changes inventory and Kubernetes
+resource files to JSON; the summary is always JSON and the group report is
+always YAML. Without `--k8s-resources` (or `KOPS_TOOLBOX_DUMP_K8S_RESOURCES`),
+the resource and pod-log sections are not collected. A missing or invalid SSH
+key still permits Kubernetes and cloud collection; the command then returns
+the key error.
+
+If a cluster-wide list is forbidden, fails with an internal server error or
+times out, the dump tries individual namespaces when it can list them.
+Recovered pods contribute to both the health summary and container logs.
+
+### Handling sensitive output
+
+Kubernetes Secret payloads and annotations are redacted. Text logs strip
+terminal escapes and progress updates, replace malformed UTF-8, redact known
+credentials and wrap at 4096 bytes. Rotated compressed and binary files are
+not rewritten. A journal file wins its usual name; a conflicting `/var/log`
+file gains `var-log-`. Treat the directory as sensitive: credentials in
+arbitrary formats, cloud metadata, non-Secret objects or binary files can
+still be present. Review before sharing or submitting artifacts to an AI tool.
+
 ### Node Dump Priority
 
 Nodes are dumped in this priority order (from `pkg/dump/dumper.go`):
-1. **Control plane nodes** — always dumped first
+1. **Control plane and API server nodes** — attempted first, even if only the cloud reports them
 2. **Unregistered nodes** — cloud instances that didn't join the Kubernetes cluster (indicates bootstrap failure)
 3. **Regular worker nodes** — up to the `--max-nodes` limit
+
+Control plane connections count toward the limit but are always attempted.
+Failed connections do not consume slots. Nodes are matched by provider ID,
+name, then IP; Kubernetes-only nodes can be collected even without cloud
+inventory.
+
+Check `nodes[].ssh` and `bastion` for the selected `user`, its `source` and
+`confidence`. An explicit override, a provisioned account in instance metadata,
+or a configured provider account has high confidence. Image, OS and provider
+defaults are low-confidence estimates, not proof of access. For example, on
+AWS a Debian node normally uses `admin` and a Flatcar node uses `core`.
+
+On GCE, kOps prefers an unambiguous account from the instance's `ssh-keys`
+metadata. Otherwise it applies the key registration rule to the boot image or
+the instance group's image before considering the guest OS. A custom image
+based on Ubuntu can register `admin` even when the OS reports Ubuntu.
+
+If kOps cannot identify an account, it skips that SSH connection and records
+the reason in the summary. Use `--ssh-user` only when the same account works
+on every node and the bastion.
+
+Private nodes use a shared bastion tunnel when available, with
+agent forwarding only if the bastion disallows tunneling. Each forwarded
+session uses its own connection. The remote batch requires Bash. It streams
+command output directly so a timeout can leave useful partial logs. File
+transfers use `gzip` or, if unavailable, `base64`.
+Increase `--node-dump-timeout` for large journals.
 
 On AWS, unregistered instances and any node the dumper cannot SSH into also get a
 `console-output.log` from `ec2:GetConsoleOutput`. For an instance that failed early in boot
@@ -207,7 +310,7 @@ Start with `build-log.txt` — this is the overall test runner output and shows 
 
 ### Step 3: Check Kubernetes API resource dumps
 
-The `cluster-info/` directory contains dumps of all Kubernetes API objects. These are essential for understanding cluster state at the time of failure:
+The `cluster-info/` directory contains nonempty lists of accessible Kubernetes resources. Check `dump-summary.json` for failed or incomplete API discovery and permission errors.
 
 - **`cluster-info/nodes.yaml`** — Check Node conditions (Ready, MemoryPressure, DiskPressure, PIDPressure, NetworkUnavailable). Nodes showing `NotReady` or `NetworkUnavailable` conditions point to kubelet or CNI issues. Also check node addresses and capacity.
 - **`cluster-info/{namespace}/events.yaml`** — Check `cluster-info/kube-system/events.yaml` first for system-level issues, then other namespaces as needed. Search for Warning events that reveal scheduling failures, image pull errors, failed mounts, unhealthy pods, and node lifecycle issues. Look for patterns like `FailedScheduling`, `FailedCreatePodSandBox`, `Unhealthy`, `BackOff`, `NodeNotReady`.

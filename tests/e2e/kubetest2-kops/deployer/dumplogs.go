@@ -36,17 +36,14 @@ func (d *deployer) DumpClusterLogs() error {
 	}
 	defer yamlFile.Close()
 
-	// Up() may not have run in this process, or may have failed before it could work this out.
-	d.resolveSSHUserFromCluster()
-
 	args := []string{
 		d.KopsBinaryPath, "toolbox", "dump",
 		"--name", d.ClusterName,
 		"--dir", d.ArtifactsDir,
 		"--private-key", d.SSHPrivateKeyPath,
 	}
-	// Passing an empty --ssh-user would override the kops default with an unusable value.
-	if d.SSHUser != "" {
+	// Tester defaults need not apply to every image in the cluster.
+	if d.SSHUser != "" && !d.sshUserInferred {
 		args = append(args, "--ssh-user", d.SSHUser)
 	}
 

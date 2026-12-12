@@ -31,7 +31,7 @@ kops toolbox dump [CLUSTER] [flags]
       --node-dump-timeout duration   Timeout for connecting to and dumping logs from a single node (default 1m0s)
   -o, --output string                Output format.  One of json or yaml (default "yaml")
       --private-key string           File containing private key to use for SSH access to instances (default "~/.ssh/id_rsa")
-      --ssh-user string              The remote user for SSH access to instances (default "ubuntu")
+      --ssh-user string              Override the SSH user inferred for each instance and bastion
 ```
 
 ### Options inherited from parent commands

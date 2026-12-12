@@ -75,10 +75,6 @@ func (d *deployer) initialize() error {
 			return fmt.Errorf("init failed to build AWS client: %w", err)
 		}
 		d.aws = client
-	case "azure":
-		d.SSHUser = "kops"
-	case "digitalocean":
-		d.SSHUser = "root"
 	case "gce":
 		d.region, err = gce.ZoneToRegion(d.zones[0])
 		if err != nil {
@@ -140,9 +136,7 @@ func (d *deployer) initialize() error {
 		}
 	}
 
-	if d.SSHUser == "" {
-		d.SSHUser = os.Getenv("KUBE_SSH_USER")
-	}
+	d.resolveSSHUser()
 	klog.V(1).Infof("Using SSH user: [%s]", d.SSHUser)
 
 	if d.TerraformVersion != "" {
@@ -223,15 +217,26 @@ func (d *deployer) resolveSSHKeys() error {
 	return nil
 }
 
-// resolveSSHUserFromCluster fills in SSHUser by asking kops which user it registered the SSH key
-// for, which is only answerable once the cluster's instances exist.
-//
-// It is deliberately a last resort, after the --ssh-user flag, the users the deployer assigns
-// itself (azure, digitalocean) and KUBE_SSH_USER. A job that sets KUBE_SSH_USER keeps exactly the
-// user it has today, so this can be adopted one job at a time by dropping that variable.
-//
-// Failure is not fatal: the user simply stays empty, and callers omit --ssh-user so that kops
-// applies its own default rather than an unusable empty value.
+// resolveSSHUser keeps provider defaults for the tester without turning them
+// into an explicit override for every host in toolbox dump.
+func (d *deployer) resolveSSHUser() {
+	if d.SSHUser == "" {
+		d.SSHUser = os.Getenv("KUBE_SSH_USER")
+	}
+	if d.SSHUser != "" {
+		return
+	}
+	switch d.CloudProvider {
+	case "azure":
+		d.SSHUser = "kops"
+	case "digitalocean":
+		d.SSHUser = "root"
+	}
+	d.sshUserInferred = d.SSHUser != ""
+}
+
+// resolveSSHUserFromCluster fills in a missing tester account once the
+// cluster's instances exist. Dump still resolves each instance independently.
 func (d *deployer) resolveSSHUserFromCluster() {
 	if d.SSHUser != "" {
 		return
@@ -264,11 +269,12 @@ func (d *deployer) resolveSSHUserFromCluster() {
 	sshUser := sshUserFromDump(&dump)
 	if sshUser == "" {
 		// Older kops releases do not report sshUser for every cloud; GCE gained it in 1.37.
-		klog.Warningf("cluster dump reported no SSH user; kops will fall back to its own default")
+		klog.Warning("cluster dump reported no SSH user for the tester")
 		return
 	}
 
 	d.SSHUser = sshUser
+	d.sshUserInferred = true
 	klog.V(1).Infof("Determined SSH user from the cluster: [%s]", d.SSHUser)
 }
 

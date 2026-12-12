@@ -43,6 +43,7 @@ import (
 	"k8s.io/kops/pkg/resources/spotinst"
 	"k8s.io/kops/upup/pkg/fi"
 	"k8s.io/kops/upup/pkg/fi/cloudup/awsup"
+	"k8s.io/kops/upup/pkg/fi/cloudup/awsup/ami"
 )
 
 const (
@@ -454,7 +455,7 @@ func (s *dumpState) getImageInfo(imageID string) (*imageInfo, error) {
 		info = &imageInfo{}
 
 		if image != nil {
-			sshUser := guessSSHUser(image)
+			sshUser := ami.SSHUser(aws.ToString(image.OwnerId), aws.ToString(image.Name))
 			if sshUser == "" {
 				klog.Warningf("unable to guess SSH user for image: %+v", image)
 			}
@@ -465,31 +466,6 @@ func (s *dumpState) getImageInfo(imageID string) (*imageInfo, error) {
 	}
 
 	return info, nil
-}
-
-func guessSSHUser(image *ec2types.Image) string {
-	owner := aws.ToString(image.OwnerId)
-	switch owner {
-	case awsup.WellKnownAccountAmazonLinux2023, awsup.WellKnownAccountRedhat:
-		return "ec2-user"
-	case awsup.WellKnownAccountDebian:
-		return "admin"
-	case awsup.WellKnownAccountUbuntu:
-		return "ubuntu"
-	case awsup.WellKnownAccountFlatcar:
-		return "core"
-	case awsup.WellKnownAccountRockyLinux:
-		return "rocky"
-	}
-
-	name := aws.ToString(image.Name)
-	name = strings.ToLower(name)
-	if strings.HasPrefix(name, "centos") {
-		// We could check the marketplace id, but this is just a guess anyway...
-		return "centos"
-	}
-
-	return ""
 }
 
 func DumpInstance(op *resources.DumpOperation, r *resources.Resource) error {
@@ -539,8 +515,9 @@ func DumpInstance(op *resources.DumpOperation, r *resources.Resource) error {
 	imageInfo, err := getDumpState(op).getImageInfo(imageID)
 	if err != nil {
 		klog.Warningf("unable to fetch image %q: %v", imageID, err)
-	} else if imageInfo != nil {
+	} else if imageInfo != nil && imageInfo.SSHUser != "" {
 		i.SSHUser = imageInfo.SSHUser
+		i.SSHUserSource = resources.SSHUserBootImage
 	}
 
 	op.Dump.Instances = append(op.Dump.Instances, i)

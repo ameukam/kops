@@ -64,6 +64,105 @@ func TestTemplateFunctionsKopsControllerConfigLinode(t *testing.T) {
 	}
 }
 
+func TestTemplateFunctionsKopsControllerConfigGCEBareMetalBootstrap(t *testing.T) {
+	enabled := true
+	disabled := false
+
+	makeTF := func(bm *kops.GCEBareMetalBootstrapSpec) *TemplateFunctions {
+		cluster := &kops.Cluster{
+			ObjectMeta: metav1.ObjectMeta{Name: "gce.example.com"},
+			Spec: kops.ClusterSpec{
+				CloudProvider: kops.CloudProviderSpec{
+					GCE: &kops.GCESpec{
+						Project:            "testproject",
+						BareMetalBootstrap: bm,
+					},
+				},
+				KubeProxy: &kops.KubeProxyConfig{},
+				Networking: kops.NetworkingSpec{
+					Subnets: []kops.ClusterSubnetSpec{
+						{Name: "us-central1", Region: "us-central1"},
+					},
+				},
+			},
+		}
+		tf := &TemplateFunctions{}
+		tf.Cluster = cluster
+		tf.Region = "us-central1"
+		tf.cloud = gcemock.InstallMockGCECloud("us-central1", "testproject")
+		return tf
+	}
+
+	t.Run("disabled omits bareMetalBootstrap", func(t *testing.T) {
+		tf := makeTF(&kops.GCEBareMetalBootstrapSpec{
+			Enabled:        &disabled,
+			PrivateKeyPath: "/etc/kubernetes/kops/pki/machine/private.pem",
+			Instances: []kops.GCEBareMetalBootstrapInstance{
+				{
+					InstanceID:    "1234567890",
+					Zone:          "europe-west4-a",
+					InstanceGroup: "nodes-metal",
+					PublicKey:     "-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----\n",
+				},
+			},
+		})
+		configJSON, err := tf.KopsControllerConfig()
+		if err != nil {
+			t.Fatalf("KopsControllerConfig() error = %v", err)
+		}
+		var cfg kopscontrollerconfig.Options
+		if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
+			t.Fatalf("unmarshal config: %v", err)
+		}
+		if cfg.Server == nil || cfg.Server.Provider.GCE == nil {
+			t.Fatalf("GCE verifier config missing: %s", configJSON)
+		}
+		if cfg.Server.Provider.GCE.BareMetalBootstrap != nil {
+			t.Fatalf("expected BareMetalBootstrap to be nil when disabled, got %+v", cfg.Server.Provider.GCE.BareMetalBootstrap)
+		}
+	})
+
+	t.Run("enabled propagates pins without widening TPM regions or leaking privateKeyPath", func(t *testing.T) {
+		tf := makeTF(&kops.GCEBareMetalBootstrapSpec{
+			Enabled:        &enabled,
+			PrivateKeyPath: "/etc/kubernetes/kops/pki/machine/secret-path.pem",
+			Instances: []kops.GCEBareMetalBootstrapInstance{
+				{
+					InstanceID:    "9876543210",
+					Zone:          "europe-west4-a",
+					InstanceGroup: "nodes-metal",
+					PublicKey:     "-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----\n",
+				},
+			},
+		})
+		configJSON, err := tf.KopsControllerConfig()
+		if err != nil {
+			t.Fatalf("KopsControllerConfig() error = %v", err)
+		}
+		if bytes.Contains([]byte(configJSON), []byte("secret-path.pem")) {
+			t.Fatalf("kops-controller config must not include node-local privateKeyPath: %s", configJSON)
+		}
+		var cfg kopscontrollerconfig.Options
+		if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
+			t.Fatalf("unmarshal config: %v", err)
+		}
+		gceOpts := cfg.Server.Provider.GCE
+		if len(gceOpts.Regions) != 0 {
+			t.Fatalf("expected TPM regions to remain single-region default, got %v", gceOpts.Regions)
+		}
+		if gceOpts.BareMetalBootstrap == nil || !gceOpts.BareMetalBootstrap.Enabled {
+			t.Fatalf("expected BareMetalBootstrap to be enabled, got %+v", gceOpts.BareMetalBootstrap)
+		}
+		if len(gceOpts.BareMetalBootstrap.Instances) != 1 {
+			t.Fatalf("expected 1 pinned instance, got %d", len(gceOpts.BareMetalBootstrap.Instances))
+		}
+		got := gceOpts.BareMetalBootstrap.Instances[0]
+		if got.InstanceID != "9876543210" || got.Zone != "europe-west4-a" || got.InstanceGroup != "nodes-metal" {
+			t.Fatalf("unexpected pinned instance: %+v", got)
+		}
+	})
+}
+
 func Test_TemplateFunctions_CloudControllerConfigArgv(t *testing.T) {
 	tests := []struct {
 		desc          string

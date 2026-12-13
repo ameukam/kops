@@ -919,6 +919,20 @@ func (tf *TemplateFunctions) KopsControllerConfig() (string, error) {
 			if regions.Len() > 1 {
 				opts.Regions = collections.SortedList(regions)
 			}
+			if gceSpec := cluster.Spec.CloudProvider.GCE; gceSpec != nil && gceSpec.BareMetalBootstrap.IsEnabled() {
+				bm := &gcetpm.BareMetalVerifierOptions{
+					Enabled: true,
+				}
+				for _, inst := range gceSpec.BareMetalBootstrap.Instances {
+					bm.Instances = append(bm.Instances, gcetpm.BareMetalPinnedInstance{
+						InstanceID:    inst.InstanceID,
+						Zone:          inst.Zone,
+						InstanceGroup: inst.InstanceGroup,
+						PublicKey:     inst.PublicKey,
+					})
+				}
+				opts.BareMetalBootstrap = bm
+			}
 			config.Server.Provider.GCE = opts
 
 		case kops.CloudProviderHetzner:

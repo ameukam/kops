@@ -24,6 +24,7 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	_ "k8s.io/client-go/plugin/pkg/client/auth/gcp"
 	"k8s.io/client-go/rest"
@@ -33,7 +34,9 @@ import (
 	controlplaneapi "k8s.io/kops/clusterapi/controlplane/kops/api/v1beta1"
 	"k8s.io/kops/cmd/kops-controller/controllers"
 	"k8s.io/kops/cmd/kops-controller/pkg/config"
+	"k8s.io/kops/cmd/kops-controller/pkg/controllerclientset"
 	"k8s.io/kops/cmd/kops-controller/pkg/server"
+	"k8s.io/kops/pkg/apis/kops"
 	"k8s.io/kops/pkg/apis/kops/v1alpha2"
 	"k8s.io/kops/pkg/bootstrap"
 	"k8s.io/kops/pkg/bootstrap/awsbootstrap"
@@ -164,6 +167,30 @@ func main() {
 				os.Exit(1)
 			}
 			verifiers = append(verifiers, verifier)
+
+			if opt.Server.Provider.GCE.BareMetalBootstrap != nil && opt.Server.Provider.GCE.BareMetalBootstrap.Enabled {
+				configBase, err := vfsContext.BuildVfsPath(opt.ConfigBase)
+				if err != nil {
+					setupLog.Error(err, "cannot parse ConfigBase")
+					os.Exit(1)
+				}
+				igClientset, err := controllerclientset.New(vfsContext, configBase, opt.ClusterName, nil, nil)
+				if err != nil {
+					setupLog.Error(err, "unable to create controller clientset for GCE bare-metal verifier")
+					os.Exit(1)
+				}
+				igClient := igClientset.InstanceGroupsFor(&kops.Cluster{
+					ObjectMeta: metav1.ObjectMeta{Name: opt.ClusterName},
+				})
+				bareMetalVerifier, err := gcetpmverifier.NewBareMetalVerifier(opt.Server.Provider.GCE, func(ctx context.Context, name string) (*kops.InstanceGroup, error) {
+					return igClient.Get(ctx, name, metav1.GetOptions{})
+				})
+				if err != nil {
+					setupLog.Error(err, "unable to create GCE bare-metal verifier")
+					os.Exit(1)
+				}
+				verifiers = append(verifiers, bareMetalVerifier)
+			}
 		}
 		if opt.Server.Provider.Hetzner != nil {
 			verifier, err := hetzner.NewHetznerVerifier(opt.Server.Provider.Hetzner)

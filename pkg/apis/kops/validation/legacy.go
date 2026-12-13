@@ -337,6 +337,10 @@ func DeepValidate(c *kops.Cluster, groups []*kops.InstanceGroup, strict bool, vf
 		return err
 	}
 
+	if err := validateGCEBareMetalBootstrapGroups(c, groups); err != nil {
+		return err
+	}
+
 	// On GCE, nodes find kops-controller (and, without a load balancer for the internal API,
 	// the API server) through DNS records that only dns-controller publishes, and dns-controller
 	// only runs on ControlPlane instances. A control plane split into separate instance groups
@@ -360,6 +364,31 @@ func DeepValidate(c *kops.Cluster, groups []*kops.InstanceGroup, strict bool, vf
 		}
 	}
 
+	return nil
+}
+
+func validateGCEBareMetalBootstrapGroups(c *kops.Cluster, groups []*kops.InstanceGroup) error {
+	if c.GetCloudProvider() != kops.CloudProviderGCE || c.Spec.CloudProvider.GCE == nil || c.Spec.CloudProvider.GCE.BareMetalBootstrap == nil {
+		return nil
+	}
+
+	byName := make(map[string]*kops.InstanceGroup, len(groups))
+	for _, g := range groups {
+		byName[g.Name] = g
+	}
+
+	for _, inst := range c.Spec.CloudProvider.GCE.BareMetalBootstrap.Instances {
+		g, found := byName[inst.InstanceGroup]
+		if !found {
+			return fmt.Errorf("GCE bareMetalBootstrap references unknown InstanceGroup %q", inst.InstanceGroup)
+		}
+		if !g.IsRoleOnly(kops.InstanceGroupRoleNode) {
+			return fmt.Errorf("GCE bareMetalBootstrap InstanceGroup %q has role %q; only pure Node InstanceGroups are supported", g.Name, g.Spec.Role)
+		}
+		if len(g.Spec.Services) > 0 || len(g.Spec.Components) > 0 {
+			return fmt.Errorf("GCE bareMetalBootstrap InstanceGroup %q configures control-plane services or components; only pure Node InstanceGroups are supported", g.Name)
+		}
+	}
 	return nil
 }
 

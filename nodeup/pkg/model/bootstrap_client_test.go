@@ -18,11 +18,15 @@ package model
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
+	"k8s.io/kops/pkg/apis/kops"
 	"k8s.io/kops/pkg/apis/nodeup"
+	"k8s.io/kops/pkg/bootstrap"
 	"k8s.io/kops/pkg/kopscontrollerclient"
 	"k8s.io/kops/upup/pkg/fi"
+	"k8s.io/kops/upup/pkg/fi/cloudup/gce/tpm/gcetpmsigner"
 )
 
 type stubAuthenticator struct{}
@@ -84,5 +88,75 @@ func TestBuildBootstrapClient_FallsBackToDNSName(t *testing.T) {
 	wantURL := "https://kops-controller.internal.example.k8s.local:3988/"
 	if got := client.BaseURL.String(); got != wantURL {
 		t.Fatalf("client.BaseURL = %q, want %q", got, wantURL)
+	}
+}
+
+func TestNewGCEBootstrapAuthenticator(t *testing.T) {
+	orig := newGCEAuthenticatorFn
+	t.Cleanup(func() { newGCEAuthenticatorFn = orig })
+
+	t.Run("default nil bare-metal config uses TPM path", func(t *testing.T) {
+		var gotOpts *gcetpmsigner.BareMetalAuthenticatorOptions
+		newGCEAuthenticatorFn = func(opts *gcetpmsigner.BareMetalAuthenticatorOptions) (bootstrap.Authenticator, error) {
+			gotOpts = opts
+			return stubAuthenticator{}, nil
+		}
+
+		_, err := NewGCEBootstrapAuthenticator(&nodeup.BootConfig{
+			ClusterName:       "cluster.example.com",
+			InstanceGroupRole: kops.InstanceGroupRoleNode,
+		}, "")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if gotOpts != nil {
+			t.Fatalf("expected nil bare-metal options for default TPM path, got %+v", gotOpts)
+		}
+	})
+
+	t.Run("explicit opt-in on pure Node BootConfig forwards cluster and key path", func(t *testing.T) {
+		var gotOpts *gcetpmsigner.BareMetalAuthenticatorOptions
+		newGCEAuthenticatorFn = func(opts *gcetpmsigner.BareMetalAuthenticatorOptions) (bootstrap.Authenticator, error) {
+			gotOpts = opts
+			return stubAuthenticator{}, nil
+		}
+
+		_, err := NewGCEBootstrapAuthenticator(&nodeup.BootConfig{
+			InstanceGroupRole: kops.InstanceGroupRoleNode,
+			GCEBareMetalBootstrap: &nodeup.GCEBareMetalBootstrapConfig{
+				Enabled:        true,
+				PrivateKeyPath: "/etc/kubernetes/kops/pki/machine/private.pem",
+			},
+		}, "fallback.example.com")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if gotOpts == nil || !gotOpts.Enabled || gotOpts.ClusterName != "fallback.example.com" || gotOpts.PrivateKeyPath != "/etc/kubernetes/kops/pki/machine/private.pem" {
+			t.Fatalf("unexpected options forwarded: %+v", gotOpts)
+		}
+	})
+
+	for _, role := range []kops.InstanceGroupRole{
+		kops.InstanceGroupRoleControlPlane,
+		kops.InstanceGroupRoleAPIServer,
+		kops.InstanceGroupRoleBastion,
+		kops.InstanceGroupRole("Node,ControlPlane"),
+	} {
+		t.Run("rejects bare-metal opt-in for non-pure-Node role "+string(role), func(t *testing.T) {
+			newGCEAuthenticatorFn = func(opts *gcetpmsigner.BareMetalAuthenticatorOptions) (bootstrap.Authenticator, error) {
+				t.Fatal("must not call GCE authenticator when BootConfig role is not pure Node")
+				return nil, nil
+			}
+			_, err := NewGCEBootstrapAuthenticator(&nodeup.BootConfig{
+				ClusterName:       "cluster.example.com",
+				InstanceGroupRole: role,
+				GCEBareMetalBootstrap: &nodeup.GCEBareMetalBootstrapConfig{
+					Enabled: true,
+				},
+			}, "")
+			if err == nil || !strings.Contains(err.Error(), "only supported for pure Node") {
+				t.Fatalf("expected non-Node role error, got %v", err)
+			}
+		})
 	}
 }

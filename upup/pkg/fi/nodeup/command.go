@@ -56,7 +56,6 @@ import (
 	"k8s.io/kops/upup/pkg/fi"
 	"k8s.io/kops/upup/pkg/fi/cloudup/azure/azuremetadata"
 	"k8s.io/kops/upup/pkg/fi/cloudup/do/dometadata"
-	"k8s.io/kops/upup/pkg/fi/cloudup/gce/tpm/gcetpmsigner"
 	"k8s.io/kops/upup/pkg/fi/cloudup/hetzner/hetznermetadata"
 	"k8s.io/kops/upup/pkg/fi/cloudup/linode/linodemetadata"
 	"k8s.io/kops/upup/pkg/fi/cloudup/openstack/openstackmetadata"
@@ -734,7 +733,7 @@ func getNodeConfigFromServers(ctx context.Context, bootConfig *nodeup.BootConfig
 		}
 		authenticator = a
 	case api.CloudProviderGCE:
-		a, err := gcetpmsigner.NewTPMAuthenticator()
+		a, err := model.NewGCEBootstrapAuthenticator(bootConfig, "")
 		if err != nil {
 			return nil, err
 		}

@@ -37,6 +37,10 @@ type TPMVerifierOptions struct {
 
 	// MaxTimeSkew is the maximum time skew to allow (in seconds)
 	MaxTimeSkew int64 `json:"MaxTimeSkew,omitempty"`
+
+	// BareMetalBootstrap configures explicit opt-in key-based bootstrap
+	// authentication for pinned GCE x86 bare-metal instances lacking vTPM.
+	BareMetalBootstrap *BareMetalVerifierOptions `json:"bareMetalBootstrap,omitempty"`
 }
 
 // IsZoneAllowed reports whether zone (either a zone name or full GCE zone URL)

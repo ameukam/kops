@@ -90,6 +90,143 @@ func TestNewConfigDefaultMachineType(t *testing.T) {
 	}
 }
 
+func TestNewConfigGCEBareMetalBootstrap(t *testing.T) {
+	enabled := true
+	disabled := false
+
+	newGCECluster := func(bm *kops.GCEBareMetalBootstrapSpec) *kops.Cluster {
+		c := &kops.Cluster{
+			Spec: kops.ClusterSpec{
+				KubernetesVersion:     "1.32.0",
+				KubeAPIServer:         &kops.KubeAPIServerConfig{},
+				KubeControllerManager: &kops.KubeControllerManagerConfig{},
+				KubeScheduler:         &kops.KubeSchedulerConfig{},
+				Networking:            kops.NetworkingSpec{Calico: &kops.CalicoNetworkingSpec{}},
+				CloudProvider: kops.CloudProviderSpec{
+					GCE: &kops.GCESpec{
+						Project:            "test-project",
+						BareMetalBootstrap: bm,
+					},
+				},
+			},
+		}
+		c.Name = "test.example.com"
+		return c
+	}
+
+	tests := []struct {
+		name           string
+		bm             *kops.GCEBareMetalBootstrapSpec
+		ig             *kops.InstanceGroup
+		wantConfigured bool
+		wantPath       string
+	}{
+		{
+			name: "unset on cluster leaves BootConfig nil",
+			bm:   nil,
+			ig: &kops.InstanceGroup{
+				Spec: kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleNode},
+			},
+			wantConfigured: false,
+		},
+		{
+			name: "disabled on cluster leaves BootConfig nil",
+			bm: &kops.GCEBareMetalBootstrapSpec{
+				Enabled:        &disabled,
+				PrivateKeyPath: "/etc/kubernetes/kops/pki/machine/private.pem",
+			},
+			ig: &kops.InstanceGroup{
+				Spec: kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleNode},
+			},
+			wantConfigured: false,
+		},
+		{
+			name: "enabled propagates to pure Node IG without keys",
+			bm: &kops.GCEBareMetalBootstrapSpec{
+				Enabled:        &enabled,
+				PrivateKeyPath: "/etc/kubernetes/kops/pki/machine/custom.pem",
+				Instances: []kops.GCEBareMetalBootstrapInstance{
+					{
+						InstanceID:    "1234567890",
+						Zone:          "us-central1-a",
+						InstanceGroup: "nodes-metal",
+						PublicKey:     "pub",
+					},
+				},
+			},
+			ig: &kops.InstanceGroup{
+				Spec: kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleNode},
+			},
+			wantConfigured: true,
+			wantPath:       "/etc/kubernetes/kops/pki/machine/custom.pem",
+		},
+		{
+			name: "enabled does not propagate to ControlPlane IG",
+			bm:   &kops.GCEBareMetalBootstrapSpec{Enabled: &enabled},
+			ig: &kops.InstanceGroup{
+				Spec: kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleControlPlane},
+			},
+			wantConfigured: false,
+		},
+		{
+			name: "enabled does not propagate to APIServer IG",
+			bm:   &kops.GCEBareMetalBootstrapSpec{Enabled: &enabled},
+			ig: &kops.InstanceGroup{
+				Spec: kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleAPIServer},
+			},
+			wantConfigured: false,
+		},
+		{
+			name: "enabled does not propagate to composite Node+ControlPlane IG",
+			bm:   &kops.GCEBareMetalBootstrapSpec{Enabled: &enabled},
+			ig: &kops.InstanceGroup{
+				Spec: kops.InstanceGroupSpec{Role: kops.InstanceGroupRole("Node,ControlPlane")},
+			},
+			wantConfigured: false,
+		},
+		{
+			name: "enabled does not propagate to Bastion IG",
+			bm:   &kops.GCEBareMetalBootstrapSpec{Enabled: &enabled},
+			ig: &kops.InstanceGroup{
+				Spec: kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleBastion},
+			},
+			wantConfigured: false,
+		},
+		{
+			name: "enabled does not propagate to IG with control-plane components",
+			bm:   &kops.GCEBareMetalBootstrapSpec{Enabled: &enabled},
+			ig: &kops.InstanceGroup{
+				Spec: kops.InstanceGroupSpec{
+					Role:       kops.InstanceGroupRoleNode,
+					Components: []kops.ClusterComponent{kops.ClusterComponentKopsController},
+				},
+			},
+			wantConfigured: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, bootConfig := NewConfig(newGCECluster(tc.bm), tc.ig)
+			if !tc.wantConfigured {
+				if bootConfig.GCEBareMetalBootstrap != nil {
+					t.Fatalf("BootConfig.GCEBareMetalBootstrap = %+v, want nil", bootConfig.GCEBareMetalBootstrap)
+				}
+				return
+			}
+			if bootConfig.GCEBareMetalBootstrap == nil {
+				t.Fatalf("BootConfig.GCEBareMetalBootstrap = nil, want configured")
+			}
+			if !bootConfig.GCEBareMetalBootstrap.Enabled {
+				t.Errorf("BootConfig.GCEBareMetalBootstrap.Enabled = false, want true")
+			}
+			if bootConfig.GCEBareMetalBootstrap.PrivateKeyPath != tc.wantPath {
+				t.Errorf("BootConfig.GCEBareMetalBootstrap.PrivateKeyPath = %q, want %q", bootConfig.GCEBareMetalBootstrap.PrivateKeyPath, tc.wantPath)
+			}
+		})
+	}
+}
+
 func TestNewConfigGVisorWorkerOnly(t *testing.T) {
 	ptrToBool := func(v bool) *bool {
 		return &v

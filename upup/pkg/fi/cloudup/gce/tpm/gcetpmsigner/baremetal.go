@@ -24,12 +24,24 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
+	"cloud.google.com/go/compute/metadata"
 	"k8s.io/klog/v2"
 	"k8s.io/kops/pkg/bootstrap"
 	"k8s.io/kops/pkg/pki"
 	gcetpm "k8s.io/kops/upup/pkg/fi/cloudup/gce/tpm"
+)
+
+var (
+	getMetadataMachineType  = func() (string, error) { return metadata.Get("instance/machine-type") }
+	getMetadataProjectID    = metadata.ProjectID
+	getMetadataZone         = metadata.Zone
+	getMetadataInstanceName = metadata.InstanceName
+	getMetadataInstanceID   = metadata.InstanceID
+	newTPMAuthenticatorFn   = NewTPMAuthenticator
 )
 
 type bareMetalAuthenticator struct {
@@ -43,6 +55,65 @@ type bareMetalAuthenticator struct {
 }
 
 var _ bootstrap.Authenticator = (*bareMetalAuthenticator)(nil)
+
+// NewBareMetalAuthenticator constructs a GCE bare-metal bootstrap authenticator
+// backed by an operator-provisioned per-machine private key file.
+func NewBareMetalAuthenticator(clusterName string, privateKeyPath string) (bootstrap.Authenticator, error) {
+	if clusterName == "" {
+		return nil, fmt.Errorf("clusterName is required for GCE bare-metal bootstrap")
+	}
+	if privateKeyPath == "" {
+		privateKeyPath = gcetpm.DefaultBareMetalPrivateKeyPath
+	}
+	if !filepath.IsAbs(privateKeyPath) || filepath.Clean(privateKeyPath) != privateKeyPath {
+		return nil, fmt.Errorf("invalid bare-metal private key path %q: must be a clean absolute path", privateKeyPath)
+	}
+
+	projectID, err := getMetadataProjectID()
+	if err != nil {
+		return nil, fmt.Errorf("error getting projectID from metadata: %w", err)
+	}
+	zone, err := getMetadataZone()
+	if err != nil {
+		return nil, fmt.Errorf("error getting zone from metadata: %w", err)
+	}
+	instance, err := getMetadataInstanceName()
+	if err != nil {
+		return nil, fmt.Errorf("error getting instance from metadata: %w", err)
+	}
+	instanceID, err := getMetadataInstanceID()
+	if err != nil {
+		return nil, fmt.Errorf("error getting instance ID from metadata: %w", err)
+	}
+
+	projectID = strings.TrimSpace(projectID)
+	zone = strings.TrimSpace(zone)
+	instance = strings.TrimSpace(instance)
+	instanceID = strings.TrimSpace(instanceID)
+
+	if projectID == "" {
+		return nil, fmt.Errorf("projectID from GCE metadata was empty")
+	}
+	if zone == "" {
+		return nil, fmt.Errorf("zone from GCE metadata was empty")
+	}
+	if instance == "" {
+		return nil, fmt.Errorf("instance name from GCE metadata was empty")
+	}
+	if !gcetpm.IsCanonicalNumericInstanceID(instanceID) {
+		return nil, fmt.Errorf("instance ID %q from GCE metadata is not a valid numeric ID", instanceID)
+	}
+
+	return &bareMetalAuthenticator{
+		clusterName:    clusterName,
+		projectID:      projectID,
+		zone:           zone,
+		instance:       instance,
+		instanceID:     instanceID,
+		privateKeyPath: privateKeyPath,
+		now:            time.Now,
+	}, nil
+}
 
 func (a *bareMetalAuthenticator) CreateToken(body []byte) (string, error) {
 	signer, err := loadBareMetalPrivateKey(a.privateKeyPath)

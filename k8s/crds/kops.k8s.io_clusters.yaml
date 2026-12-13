@@ -552,6 +552,10 @@ spec:
                     description: GCEBinariesLocation is the location of the GCE cloud
                       provider binaries.
                     type: string
+                  gceExternalProjectIAM:
+                    description: GCEExternalProjectIAM leaves project roles for the
+                      control-plane service account to the operator.
+                    type: boolean
                   gceServiceAccount:
                     description: GCEServiceAccount specifies the service account with
                       which the GCE VM runs

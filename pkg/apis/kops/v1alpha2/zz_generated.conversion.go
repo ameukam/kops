@@ -2353,6 +2353,7 @@ func autoConvert_v1alpha2_CloudConfiguration_To_kops_CloudConfiguration(in *Clou
 	// INFO: in.GCEUseStartupScript opted out of conversion generation
 	// INFO: in.AWSBinariesLocation opted out of conversion generation
 	// INFO: in.GCEBinariesLocation opted out of conversion generation
+	// INFO: in.GCEExternalProjectIAM opted out of conversion generation
 	// INFO: in.GCEBareMetalBootstrap opted out of conversion generation
 	// INFO: in.DisableSecurityGroupIngress opted out of conversion generation
 	// INFO: in.ElbSecurityGroup opted out of conversion generation

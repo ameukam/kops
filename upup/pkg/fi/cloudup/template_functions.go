@@ -54,7 +54,6 @@ import (
 	"k8s.io/kops/pkg/apis/kops/util"
 	"k8s.io/kops/pkg/bootstrap/awsbootstrap"
 	"k8s.io/kops/pkg/bootstrap/pkibootstrap"
-	"k8s.io/kops/pkg/collections"
 	"k8s.io/kops/pkg/featureflag"
 	"k8s.io/kops/pkg/flagbuilder"
 	"k8s.io/kops/pkg/kubemanifest"
@@ -907,17 +906,19 @@ func (tf *TemplateFunctions) KopsControllerConfig() (string, error) {
 				Region:      tf.Region,
 				MaxTimeSkew: 300,
 			}
-			regions := collections.NewSet[string]()
-			if tf.Region != "" {
-				regions.Insert(tf.Region)
+			regions, err := gce.ClusterRegions(tf.Region, cluster, tf.AllInstanceGroups)
+			if err != nil {
+				return "", fmt.Errorf("deriving GCE regions: %w", err)
 			}
-			for _, sn := range cluster.Spec.Networking.Subnets {
-				if sn.Region != "" {
-					regions.Insert(sn.Region)
-				}
+			if len(regions) > 1 {
+				opts.Regions = regions
 			}
-			if regions.Len() > 1 {
-				opts.Regions = collections.SortedList(regions)
+			externalWorkerGroups, err := gce.ExternalWorkerGroupZones(tf.AllInstanceGroups)
+			if err != nil {
+				return "", fmt.Errorf("deriving GCE external worker groups: %w", err)
+			}
+			if len(externalWorkerGroups) > 0 {
+				opts.ExternalWorkerGroups = externalWorkerGroups
 			}
 			config.Server.Provider.GCE = opts
 

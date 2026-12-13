@@ -64,6 +64,73 @@ func TestTemplateFunctionsKopsControllerConfigLinode(t *testing.T) {
 	}
 }
 
+func TestTemplateFunctionsKopsControllerConfigGCE(t *testing.T) {
+	cloud := gcemock.InstallMockGCECloud("us-central1", "testproject")
+
+	controlPlane := &kops.InstanceGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: "control-plane-us-central1-a"},
+		Spec: kops.InstanceGroupSpec{
+			Role:    kops.InstanceGroupRoleControlPlane,
+			Subnets: []string{"us-central1"},
+			Zones:   []string{"us-central1-a"},
+		},
+	}
+	nativeNodes := &kops.InstanceGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: "nodes-us-central1"},
+		Spec: kops.InstanceGroupSpec{
+			Role:    kops.InstanceGroupRoleNode,
+			Subnets: []string{"us-central1"},
+			Zones:   []string{"us-central1-a"},
+		},
+	}
+
+	newCluster := func(subnets ...kops.ClusterSubnetSpec) *kops.Cluster {
+		return &kops.Cluster{
+			ObjectMeta: metav1.ObjectMeta{Name: "gce.example.com"},
+			Spec: kops.ClusterSpec{
+				CloudProvider: kops.CloudProviderSpec{
+					GCE: &kops.GCESpec{Project: "testproject"},
+				},
+				Networking: kops.NetworkingSpec{
+					Subnets: subnets,
+				},
+				KubeProxy: &kops.KubeProxyConfig{},
+			},
+		}
+	}
+
+	t.Run("single region without external groups preserves old behavior", func(t *testing.T) {
+		tf := &TemplateFunctions{cloud: cloud}
+		tf.Cluster = newCluster(kops.ClusterSubnetSpec{Name: "us-central1", Region: "us-central1"})
+		tf.Region = "us-central1"
+		tf.AllInstanceGroups = []*kops.InstanceGroup{controlPlane, nativeNodes}
+		tf.InstanceGroups = tf.AllInstanceGroups
+
+		configJSON, err := tf.KopsControllerConfig()
+		if err != nil {
+			t.Fatalf("KopsControllerConfig() error = %v", err)
+		}
+		config := &kopscontrollerconfig.Options{}
+		if err := json.Unmarshal([]byte(configJSON), config); err != nil {
+			t.Fatalf("unmarshal config: %v", err)
+		}
+		got := config.Server.Provider.GCE
+		if got == nil {
+			t.Fatalf("GCE verifier config is nil")
+		}
+		if got.Region != "us-central1" {
+			t.Errorf("Region = %q, want %q", got.Region, "us-central1")
+		}
+		if len(got.Regions) != 0 {
+			t.Errorf("Regions = %v, want empty", got.Regions)
+		}
+		if got.ExternalWorkerGroups != nil {
+			t.Errorf("ExternalWorkerGroups = %v, want nil", got.ExternalWorkerGroups)
+		}
+	})
+
+}
+
 func Test_TemplateFunctions_CloudControllerConfigArgv(t *testing.T) {
 	tests := []struct {
 		desc          string

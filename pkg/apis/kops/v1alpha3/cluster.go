@@ -263,6 +263,44 @@ type GCESpec struct {
 
 	// BinariesLocation is the location of the GCE cloud provider binaries.
 	BinariesLocation *string `json:"binariesLocation,omitempty"`
+
+	// BareMetalBootstrap configures explicit opt-in key-based bootstrap
+	// authentication for supported GCE x86 bare-metal instances lacking vTPM.
+	BareMetalBootstrap *GCEBareMetalBootstrapSpec `json:"bareMetalBootstrap,omitempty"`
+}
+
+// GCEBareMetalBootstrapSpec configures explicit opt-in key-based bootstrap
+// authentication for supported GCE x86 bare-metal instances lacking vTPM.
+type GCEBareMetalBootstrapSpec struct {
+	// Enabled explicitly opts this cluster into bare-metal bootstrap authentication
+	// for pinned GCE bare-metal instances lacking vTPM.
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// PrivateKeyPath is the local filesystem path on the bare-metal host where
+	// the operator provisions the per-machine PEM-encoded private key file.
+	// Defaults to /etc/kubernetes/kops/pki/machine/private.pem when empty.
+	PrivateKeyPath string `json:"privateKeyPath,omitempty"`
+
+	// Instances pins each authorized bare-metal VM by exact GCE numeric instance ID,
+	// zone, expected pure-Node InstanceGroup name, and PEM-encoded public key.
+	Instances []GCEBareMetalBootstrapInstance `json:"instances,omitempty"`
+}
+
+// GCEBareMetalBootstrapInstance pins an individual GCE bare-metal VM allowed to
+// bootstrap with a per-machine keypair instead of a GCE vTPM.
+type GCEBareMetalBootstrapInstance struct {
+	// InstanceID is the exact numeric GCE instance ID.
+	InstanceID string `json:"instanceID"`
+
+	// Zone is the exact GCE zone name (for example "us-central1-a").
+	Zone string `json:"zone"`
+
+	// InstanceGroup is the exact name of the kOps pure-Node InstanceGroup this VM belongs to.
+	InstanceGroup string `json:"instanceGroup"`
+
+	// PublicKey is the PEM-encoded public key corresponding to the per-machine private key
+	// provisioned on this bare-metal host.
+	PublicKey string `json:"publicKey"`
 }
 
 // HetznerSpec configures the Hetzner cloud provider.

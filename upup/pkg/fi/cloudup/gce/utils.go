@@ -19,15 +19,19 @@ package gce
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"google.golang.org/api/googleapi"
 	"k8s.io/klog/v2"
 	"k8s.io/kops/pkg/apis/kops"
+	"k8s.io/kops/pkg/collections"
 	"k8s.io/kops/pkg/truncate"
 	"k8s.io/kops/upup/pkg/fi"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gce/gcenames"
 )
+
+var gceZoneRegexp = regexp.MustCompile(`^[a-z]+-[a-z]+[0-9]+-[a-z][a-z0-9]*$`)
 
 func IsNotFound(err error) bool {
 	var apiErr *googleapi.Error
@@ -149,6 +153,11 @@ func UseStartupScript(gce *kops.GCESpec, ig *kops.InstanceGroup) bool {
 	return true
 }
 
+// IsValidZone reports whether zone is a valid GCE zone name (for example "us-central1-a").
+func IsValidZone(zone string) bool {
+	return gceZoneRegexp.MatchString(zone)
+}
+
 // ZoneToRegion maps a GCE zone name to a GCE region name, returning an error if it cannot be mapped
 func ZoneToRegion(zone string) (string, error) {
 	tokens := strings.Split(zone, "-")
@@ -157,4 +166,60 @@ func ZoneToRegion(zone string) (string, error) {
 	}
 	region := tokens[0] + "-" + tokens[1]
 	return region, nil
+}
+
+// ExternalWorkerGroupZones returns a map from each External InstanceGroup name to its
+// sorted, deduplicated list of GCE zones.
+func ExternalWorkerGroupZones(instanceGroups []*kops.InstanceGroup) (map[string][]string, error) {
+	var groups map[string][]string
+	for _, ig := range instanceGroups {
+		if ig == nil || ig.Spec.Manager != kops.InstanceManagerExternal {
+			continue
+		}
+		if len(ig.Spec.Zones) == 0 {
+			return nil, fmt.Errorf("external instance group %q must specify at least one GCE zone", ig.ObjectMeta.Name)
+		}
+		zones := collections.NewSet[string]()
+		for _, zone := range ig.Spec.Zones {
+			if !IsValidZone(zone) {
+				return nil, fmt.Errorf("external instance group %q has invalid GCE zone %q", ig.ObjectMeta.Name, zone)
+			}
+			zones.Insert(zone)
+		}
+		if groups == nil {
+			groups = make(map[string][]string)
+		}
+		groups[ig.ObjectMeta.Name] = collections.SortedList(zones)
+	}
+	return groups, nil
+}
+
+// ClusterRegions returns the sorted list of unique GCE regions derived from
+// primaryRegion, cluster subnet regions, and External InstanceGroup zones.
+func ClusterRegions(primaryRegion string, cluster *kops.Cluster, instanceGroups []*kops.InstanceGroup) ([]string, error) {
+	regions := collections.NewSet[string]()
+	if primaryRegion != "" {
+		regions.Insert(primaryRegion)
+	}
+	if cluster != nil {
+		for _, sn := range cluster.Spec.Networking.Subnets {
+			if sn.Region != "" {
+				regions.Insert(sn.Region)
+			}
+		}
+	}
+	externalGroups, err := ExternalWorkerGroupZones(instanceGroups)
+	if err != nil {
+		return nil, err
+	}
+	for igName, zones := range externalGroups {
+		for _, zone := range zones {
+			region, err := ZoneToRegion(zone)
+			if err != nil {
+				return nil, fmt.Errorf("external instance group %q zone %q: %w", igName, zone, err)
+			}
+			regions.Insert(region)
+		}
+	}
+	return collections.SortedList(regions), nil
 }

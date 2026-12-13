@@ -221,6 +221,91 @@ ${CLUSTER_NAME}
 ```
 
 
+## Externally managed workers
+
+Keep the control plane in one region. To supply workers in other regions, declare
+their zones in a separate InstanceGroup. For example, in a v1alpha3 InstanceGroup:
+
+```yaml
+spec:
+  role: Node
+  manager: External
+  zones: [europe-west1-b, europe-west1-c]
+  machineType: c4-standard-8
+```
+
+Use separate groups for different architectures or boot configurations. Do not set
+`minSize`, `maxSize`, `autoscale`, `autoscalePriority` or `gce` on these groups.
+kOps generates node configuration but does not manage these workers' capacity,
+templates, service accounts or rolling updates. You cannot change a group's
+manager in place.
+
+1. Run `kops update cluster` and apply the changes. Read
+   `igconfig/node/<group>/gce.json` from the cluster config store. With the
+   Terraform target, apply the generated configuration before reading the object.
+2. Copy the `metadata` map and `tags` into your own GCE instance template.
+   Preserve the startup script or user data, cluster name, group name and
+   `kops-k8s-io-instance-group-manager: External`. Treat the bootstrap data as
+   sensitive. Refresh the template and roll your workers when the data changes.
+3. Create a zonal managed instance group in each declared zone in the same project.
+   Supply the image, service account, subnet, NIC, alias IP ranges and firewall
+   rules. Ensure workers can reach the API, kops-controller and bootstrap assets,
+   and that kops-controller can reach each worker's nodeup challenge endpoint.
+   Global access on the API and controller internal load balancers does not create
+   connectivity between VPCs. Do not expose etcd to workers.
+4. Remove the external workers and their infrastructure before deleting the cluster.
+
+For **kOps-managed** GCE groups, configure `spec.gce.nicType`,
+`spec.gce.totalEgressBandwidthTier` and `spec.gce.enableNestedVirtualization` on
+the InstanceGroup. For example, use `GVNIC` and `TIER_1` with a supported VM
+size and a gVNIC-capable image. Do not enable nested virtualization on bare metal.
+
+### Bare-metal enrollment
+
+By default GCE nodes authenticate with a vTPM. For `c3-highmem-192-metal` and
+`c4-standard-288-metal` only, set `spec.cloudProvider.gce.bareMetalBootstrap.enabled`
+to `true` before creating the workers. A failed TPM check never selects this mode.
+
+Generate a unique key on each host through a trusted provisioning channel.
+Store the private key at `/etc/kubernetes/kops/pki/machine/private.pem` with
+mode `0600` or `0400`, or set `bareMetalBootstrap.privateKeyPath` to its absolute
+path. Never put private keys in the instance template, cluster spec or Terraform
+state. For example, with a root-only directory and a new host:
+
+```sh
+umask 077
+openssl genpkey -algorithm ED25519 -out /etc/kubernetes/kops/pki/machine/private.pem
+openssl pkey -in /etc/kubernetes/kops/pki/machine/private.pem -pubout
+```
+
+Verify the public key and numeric GCE VM ID independently. Add an entry to
+`bareMetalBootstrap.instances` with `instanceID` (a quoted decimal string),
+`zone`, `instanceGroup` and the PEM `publicKey`. The group must have only the
+`Node` role and no control-plane services or components. Apply the cluster update
+and restart kops-controller after its configuration changes. Remove stale pins
+when retiring hosts. Replacements need new keys and IDs.
+
+### Project IAM and Terraform upgrades
+
+By default, kOps grants `roles/container.serviceAgent` to its control-plane
+service account. To manage project permissions yourself, provision your grants
+first and set `spec.cloudProvider.gce.externalProjectIAM: true`. kOps still
+creates the service accounts unless you supply a shared `serviceAccount`.
+
+Use Terraform 1.7 or later for configurations containing `removed` blocks.
+Review the plan: Terraform should forget the old authoritative project binding
+without deleting it. In managed mode, Terraform now manages only the individual
+member. Switching to external IAM does not revoke existing grants; audit and
+remove obsolete permissions separately.
+
+### Separate etcd backends
+
+For a split control plane, use `dns: None` and declare the members of each
+etcd store explicitly. The API servers use the internal addresses for their
+respective stores. With Terraform, provision the internal addresses before
+rendering the final instance templates: run `kops update cluster --target=terraform`
+again after the addresses exist, then apply the updated configuration.
+
 ## Next steps
 
 Now that you have a working kOps cluster, read through the [recommendations for production setups guide](production.md) to learn more about how to configure kOps for production workloads.

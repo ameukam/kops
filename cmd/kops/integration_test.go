@@ -301,6 +301,473 @@ func TestMinimalGCEMultiRole(t *testing.T) {
 		runTestTerraformGCE(t)
 }
 
+// TestMinimalGCESplitEtcdRendered runs a full GCE Terraform update for a split control plane
+// with main etcd on 5 dedicated hosts and events+leases on a separate set of 3 dedicated hosts.
+// It verifies the rendered Terraform load balancers, health checks, backend membership,
+// firewall rules, etcd-manager manifests, and nodeup configs.
+func TestMinimalGCESplitEtcdRendered(t *testing.T) {
+	t.Setenv("KOPS_RUN_TOO_NEW_VERSION", "1")
+
+	featureflag.ParseFlags("+APIServerNodes,+ExperimentalRoles")
+	defer featureflag.ParseFlags("-APIServerNodes,-ExperimentalRoles")
+
+	const clusterName = "split-etcd.example.com"
+	specYAML := `apiVersion: kops.k8s.io/v1alpha2
+kind: Cluster
+metadata:
+  creationTimestamp: "2017-01-01T00:00:00Z"
+  name: split-etcd.example.com
+spec:
+  api:
+    loadBalancer:
+      type: Public
+      useForInternalApi: true
+  authorization:
+    rbac: {}
+  channel: stable
+  cloudConfig:
+    gceServiceAccount: default
+  cloudProvider: gce
+  configBase: memfs://tests/split-etcd.example.com
+  etcdClusters:
+    - name: main
+      etcdMembers:
+        - name: a
+          instanceGroup: etcd-main-1
+        - name: b
+          instanceGroup: etcd-main-2
+        - name: c
+          instanceGroup: etcd-main-3
+        - name: d
+          instanceGroup: etcd-main-4
+        - name: e
+          instanceGroup: etcd-main-5
+    - name: events
+      etcdMembers:
+        - name: a
+          instanceGroup: etcd-aux-1
+        - name: b
+          instanceGroup: etcd-aux-2
+        - name: c
+          instanceGroup: etcd-aux-3
+    - name: leases
+      etcdMembers:
+        - name: a
+          instanceGroup: etcd-aux-1
+        - name: b
+          instanceGroup: etcd-aux-2
+        - name: c
+          instanceGroup: etcd-aux-3
+  iam:
+    legacy: false
+  kubelet:
+    anonymousAuth: false
+  kubernetesApiAccess:
+    - 0.0.0.0/0
+  kubernetesVersion: v1.32.0
+  masterPublicName: api.split-etcd.example.com
+  networking:
+    cni: {}
+  nonMasqueradeCIDR: 100.64.0.0/10
+  project: testproject
+  sshAccess:
+    - 0.0.0.0/0
+  subnets:
+    - name: us-test1
+      region: us-test1
+      type: Private
+  topology:
+    dns:
+      type: None
+---
+apiVersion: kops.k8s.io/v1alpha2
+kind: InstanceGroup
+metadata:
+  name: external-us-test1-a
+  labels:
+    kops.k8s.io/cluster: split-etcd.example.com
+spec:
+  image: ubuntu-os-cloud/ubuntu-2604-resolute-amd64-v20221018
+  machineType: e2-standard-2
+  maxSize: 2
+  minSize: 2
+  role: APIServer
+  services:
+    - kube-apiserver-external
+  subnets: [us-test1]
+  zones: [us-test1-a]
+---
+apiVersion: kops.k8s.io/v1alpha2
+kind: InstanceGroup
+metadata:
+  name: internal-us-test1-a
+  labels:
+    kops.k8s.io/cluster: split-etcd.example.com
+spec:
+  image: ubuntu-os-cloud/ubuntu-2604-resolute-amd64-v20221018
+  machineType: e2-standard-2
+  maxSize: 2
+  minSize: 2
+  role: APIServer
+  services:
+    - kube-apiserver-internal
+    - kops-controller
+  components:
+    - cloud-controller-manager
+    - kops-controller
+    - kops-channel
+  subnets: [us-test1]
+  zones: [us-test1-a]
+---
+apiVersion: kops.k8s.io/v1alpha2
+kind: InstanceGroup
+metadata:
+  name: scheduler-us-test1-a
+  labels:
+    kops.k8s.io/cluster: split-etcd.example.com
+spec:
+  image: ubuntu-os-cloud/ubuntu-2604-resolute-amd64-v20221018
+  machineType: e2-standard-2
+  maxSize: 1
+  minSize: 1
+  role: APIServer,Scheduler
+  subnets: [us-test1]
+  zones: [us-test1-a]
+---
+apiVersion: kops.k8s.io/v1alpha2
+kind: InstanceGroup
+metadata:
+  name: kcm-us-test1-a
+  labels:
+    kops.k8s.io/cluster: split-etcd.example.com
+spec:
+  image: ubuntu-os-cloud/ubuntu-2604-resolute-amd64-v20221018
+  machineType: e2-standard-2
+  maxSize: 1
+  minSize: 1
+  role: APIServer,KubeControllerManager
+  subnets: [us-test1]
+  zones: [us-test1-a]
+---
+apiVersion: kops.k8s.io/v1alpha2
+kind: InstanceGroup
+metadata:
+  name: etcd-main-1
+  labels:
+    kops.k8s.io/cluster: split-etcd.example.com
+spec:
+  image: ubuntu-os-cloud/ubuntu-2604-resolute-amd64-v20221018
+  machineType: e2-standard-2
+  maxSize: 1
+  minSize: 1
+  role: Etcd
+  subnets: [us-test1]
+  zones: [us-test1-a]
+---
+apiVersion: kops.k8s.io/v1alpha2
+kind: InstanceGroup
+metadata:
+  name: etcd-main-2
+  labels:
+    kops.k8s.io/cluster: split-etcd.example.com
+spec:
+  image: ubuntu-os-cloud/ubuntu-2604-resolute-amd64-v20221018
+  machineType: e2-standard-2
+  maxSize: 1
+  minSize: 1
+  role: Etcd
+  subnets: [us-test1]
+  zones: [us-test1-b]
+---
+apiVersion: kops.k8s.io/v1alpha2
+kind: InstanceGroup
+metadata:
+  name: etcd-main-3
+  labels:
+    kops.k8s.io/cluster: split-etcd.example.com
+spec:
+  image: ubuntu-os-cloud/ubuntu-2604-resolute-amd64-v20221018
+  machineType: e2-standard-2
+  maxSize: 1
+  minSize: 1
+  role: Etcd
+  subnets: [us-test1]
+  zones: [us-test1-c]
+---
+apiVersion: kops.k8s.io/v1alpha2
+kind: InstanceGroup
+metadata:
+  name: etcd-main-4
+  labels:
+    kops.k8s.io/cluster: split-etcd.example.com
+spec:
+  image: ubuntu-os-cloud/ubuntu-2604-resolute-amd64-v20221018
+  machineType: e2-standard-2
+  maxSize: 1
+  minSize: 1
+  role: Etcd
+  subnets: [us-test1]
+  zones: [us-test1-a]
+---
+apiVersion: kops.k8s.io/v1alpha2
+kind: InstanceGroup
+metadata:
+  name: etcd-main-5
+  labels:
+    kops.k8s.io/cluster: split-etcd.example.com
+spec:
+  image: ubuntu-os-cloud/ubuntu-2604-resolute-amd64-v20221018
+  machineType: e2-standard-2
+  maxSize: 1
+  minSize: 1
+  role: Etcd
+  subnets: [us-test1]
+  zones: [us-test1-b]
+---
+apiVersion: kops.k8s.io/v1alpha2
+kind: InstanceGroup
+metadata:
+  name: etcd-aux-1
+  labels:
+    kops.k8s.io/cluster: split-etcd.example.com
+spec:
+  image: ubuntu-os-cloud/ubuntu-2604-resolute-amd64-v20221018
+  machineType: e2-standard-2
+  maxSize: 1
+  minSize: 1
+  role: Etcd
+  subnets: [us-test1]
+  zones: [us-test1-a]
+---
+apiVersion: kops.k8s.io/v1alpha2
+kind: InstanceGroup
+metadata:
+  name: etcd-aux-2
+  labels:
+    kops.k8s.io/cluster: split-etcd.example.com
+spec:
+  image: ubuntu-os-cloud/ubuntu-2604-resolute-amd64-v20221018
+  machineType: e2-standard-2
+  maxSize: 1
+  minSize: 1
+  role: Etcd
+  subnets: [us-test1]
+  zones: [us-test1-b]
+---
+apiVersion: kops.k8s.io/v1alpha2
+kind: InstanceGroup
+metadata:
+  name: etcd-aux-3
+  labels:
+    kops.k8s.io/cluster: split-etcd.example.com
+spec:
+  image: ubuntu-os-cloud/ubuntu-2604-resolute-amd64-v20221018
+  machineType: e2-standard-2
+  maxSize: 1
+  minSize: 1
+  role: Etcd
+  subnets: [us-test1]
+  zones: [us-test1-c]
+---
+apiVersion: kops.k8s.io/v1alpha2
+kind: InstanceGroup
+metadata:
+  name: nodes
+  labels:
+    kops.k8s.io/cluster: split-etcd.example.com
+spec:
+  image: ubuntu-os-cloud/ubuntu-2604-resolute-amd64-v20221018
+  machineType: e2-standard-4
+  maxSize: 2
+  minSize: 2
+  role: Node
+  subnets: [us-test1]
+  zones: [us-test1-a, us-test1-b]
+`
+
+	ctx := testcontext.ForTest(t)
+	h := testutils.NewIntegrationTestHarness(t)
+	defer h.Close()
+
+	h.MockKopsVersion(integrationTestKopsVersion)
+	h.SetupMockGCE()
+
+	specDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(specDir, "in-v1alpha2.yaml"), []byte(specYAML), 0o600); err != nil {
+		t.Fatalf("writing spec: %v", err)
+	}
+
+	it := &integrationTest{
+		clusterName: clusterName,
+		srcDir:      specDir,
+		version:     "v1alpha2",
+		sshKey:      false,
+	}
+	var stdout bytes.Buffer
+	factory := it.setupCluster(t, ctx, "in-v1alpha2.yaml", stdout)
+
+	outDir := filepath.Join(h.TempDir, "out")
+	options := &UpdateClusterOptions{}
+	options.InitDefaults()
+	options.Target = "terraform"
+	options.OutDir = outDir
+	options.RunTasksOptions.MaxTaskDuration = 30 * time.Second
+	options.CreateKubecfg = false
+	options.ClusterName = clusterName
+
+	if _, err := RunUpdateCluster(ctx, factory, &stdout, options); err != nil {
+		t.Fatalf("RunUpdateCluster failed: %v", err)
+	}
+
+	tfBytes, err := os.ReadFile(filepath.Join(outDir, "kubernetes.tf"))
+	if err != nil {
+		t.Fatalf("reading kubernetes.tf: %v", err)
+	}
+	tf := string(tfBytes)
+
+	// Per-store health checks, backend services, addresses, and forwarding rules with correct ports.
+	for _, wantSnippet := range []string{
+		`resource "google_compute_region_health_check" "etcd-main-split-etcd-example-com"`,
+		`resource "google_compute_region_health_check" "etcd-events-split-etcd-example-com"`,
+		`resource "google_compute_region_health_check" "etcd-leases-split-etcd-example-com"`,
+		`resource "google_compute_region_backend_service" "etcd-main-split-etcd-example-com"`,
+		`resource "google_compute_region_backend_service" "etcd-events-split-etcd-example-com"`,
+		`resource "google_compute_region_backend_service" "etcd-leases-split-etcd-example-com"`,
+		`resource "google_compute_address" "etcd-main-us-test1-split-etcd-example-com"`,
+		`resource "google_compute_address" "etcd-events-us-test1-split-etcd-example-com"`,
+		`resource "google_compute_address" "etcd-leases-us-test1-split-etcd-example-com"`,
+		`resource "google_compute_forwarding_rule" "etcd-main-us-test1-split-etcd-example-com"`,
+		`resource "google_compute_forwarding_rule" "etcd-events-us-test1-split-etcd-example-com"`,
+		`resource "google_compute_forwarding_rule" "etcd-leases-us-test1-split-etcd-example-com"`,
+		`ports                 = ["4001"]`,
+		`ports                 = ["4002"]`,
+		`ports                 = ["4004"]`,
+	} {
+		if !strings.Contains(tf, wantSnippet) {
+			t.Errorf("kubernetes.tf missing %q", wantSnippet)
+		}
+	}
+
+	// Legacy unified etcd backend/forwarding rule must not exist.
+	for _, forbidden := range []string{
+		`resource "google_compute_region_backend_service" "etcd-split-etcd-example-com"`,
+		`resource "google_compute_forwarding_rule" "etcd-us-test1-split-etcd-example-com"`,
+	} {
+		if strings.Contains(tf, forbidden) {
+			t.Errorf("kubernetes.tf unexpectedly contains %q", forbidden)
+		}
+	}
+
+	// Verify etcd forwarding rules never enable allow_global_access.
+	extractBlock := func(header string) string {
+		t.Helper()
+		idx := strings.Index(tf, header)
+		if idx < 0 {
+			t.Fatalf("block %q not found in kubernetes.tf", header)
+		}
+		rest := tf[idx:]
+		end := strings.Index(rest, "\n}\n")
+		if end < 0 {
+			return rest
+		}
+		return rest[:end+3]
+	}
+
+	for _, fr := range []string{
+		`resource "google_compute_forwarding_rule" "etcd-main-us-test1-split-etcd-example-com"`,
+		`resource "google_compute_forwarding_rule" "etcd-events-us-test1-split-etcd-example-com"`,
+		`resource "google_compute_forwarding_rule" "etcd-leases-us-test1-split-etcd-example-com"`,
+	} {
+		if strings.Contains(extractBlock(fr), "allow_global_access") {
+			t.Errorf("%s must not enable allow_global_access", fr)
+		}
+	}
+
+	// Verify firewall rules allow LB health checks and control-plane -> etcd while excluding nodes.
+	lbHC := extractBlock(`resource "google_compute_firewall" "lb-health-checks-split-etcd-example-com"`)
+	if !strings.Contains(lbHC, "split-etcd-example-com-k8s-io-role-etcd") {
+		t.Errorf("lb-health-checks firewall rule missing etcd target tag")
+	}
+	nodeToMaster := extractBlock(`resource "google_compute_firewall" "node-to-master-split-etcd-example-com"`)
+	if strings.Contains(nodeToMaster, "role-etcd") || strings.Contains(nodeToMaster, `"4001"`) || strings.Contains(nodeToMaster, `"4002"`) || strings.Contains(nodeToMaster, `"4004"`) {
+		t.Errorf("node-to-master firewall rule must not allow access to etcd")
+	}
+
+	// Verify each backend service contains only its own member MIGs.
+	mainBS := extractBlock(`resource "google_compute_region_backend_service" "etcd-main-split-etcd-example-com"`)
+	for _, ig := range []string{"etcd-main-1", "etcd-main-2", "etcd-main-3", "etcd-main-4", "etcd-main-5"} {
+		if !strings.Contains(mainBS, ig) {
+			t.Errorf("etcd-main backend service missing member %q", ig)
+		}
+	}
+	if strings.Contains(mainBS, "etcd-aux-") {
+		t.Errorf("etcd-main backend service must not include etcd-aux MIGs")
+	}
+
+	for _, store := range []string{"etcd-events", "etcd-leases"} {
+		bs := extractBlock(`resource "google_compute_region_backend_service" "` + store + `-split-etcd-example-com"`)
+		for _, ig := range []string{"etcd-aux-1", "etcd-aux-2", "etcd-aux-3"} {
+			if !strings.Contains(bs, ig) {
+				t.Errorf("%s backend service missing member %q", store, ig)
+			}
+		}
+		if strings.Contains(bs, "etcd-main-") {
+			t.Errorf("%s backend service must not include etcd-main MIGs", store)
+		}
+	}
+
+	// Verify rendered nodeup configs scope CAs and etcdClusterNames per host role/membership.
+	readData := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(outDir, "data", name))
+		if err != nil {
+			t.Fatalf("reading data/%s: %v", name, err)
+		}
+		return string(b)
+	}
+
+	mainNodeup := readData("aws_s3_object_nodeupconfig-etcd-main-1_content")
+	if !strings.Contains(mainNodeup, "etcd-manager-ca-main:") || strings.Contains(mainNodeup, "etcd-manager-ca-events:") || strings.Contains(mainNodeup, "etcd-manager-ca-leases:") {
+		t.Errorf("etcd-main-1 nodeupconfig has unexpected etcd CAs")
+	}
+
+	auxNodeup := readData("aws_s3_object_nodeupconfig-etcd-aux-1_content")
+	if !strings.Contains(auxNodeup, "etcd-manager-ca-events:") || !strings.Contains(auxNodeup, "etcd-manager-ca-leases:") || strings.Contains(auxNodeup, "etcd-manager-ca-main:") {
+		t.Errorf("etcd-aux-1 nodeupconfig has unexpected etcd CAs")
+	}
+
+	apiNodeup := readData("aws_s3_object_nodeupconfig-internal-us-test1-a_content")
+	for _, want := range []string{
+		"https://127.0.0.1:4001",
+		"/events#https://127.0.0.1:4002",
+		"coordination.k8s.io/leases#https://127.0.0.1:4004",
+		"etcd-clients-ca:",
+	} {
+		if !strings.Contains(apiNodeup, want) {
+			t.Errorf("apiserver nodeupconfig missing %q", want)
+		}
+	}
+
+	// Verify etcd-manager manifests advertise the reachable internal names and PKI paths.
+	for _, tc := range []struct {
+		file string
+		url  string
+		pki  string
+	}{
+		{"aws_s3_object_manifests-etcdmanager-main-etcd-main-1_content", "--client-urls=https://main.etcd.internal.split-etcd.example.com:4001", "/etc/kubernetes/pki/etcd-manager-main"},
+		{"aws_s3_object_manifests-etcdmanager-events-etcd-aux-1_content", "--client-urls=https://events.etcd.internal.split-etcd.example.com:4002", "/etc/kubernetes/pki/etcd-manager-events"},
+		{"aws_s3_object_manifests-etcdmanager-leases-etcd-aux-1_content", "--client-urls=https://leases.etcd.internal.split-etcd.example.com:4004", "/etc/kubernetes/pki/etcd-manager-leases"},
+	} {
+		manifest := readData(tc.file)
+		if !strings.Contains(manifest, tc.url) {
+			t.Errorf("%s missing %q", tc.file, tc.url)
+		}
+		if !strings.Contains(manifest, tc.pki) {
+			t.Errorf("%s missing PKI path %q", tc.file, tc.pki)
+		}
+	}
+}
+
 // TestMinimalGCELongClusterName runs tests on a minimal GCE configuration with a very long cluster name
 func TestMinimalGCELongClusterName(t *testing.T) {
 	newIntegrationTest("minimal-gce-with-a-very-very-very-very-very-long-name.example.com", "minimal_gce_longclustername").

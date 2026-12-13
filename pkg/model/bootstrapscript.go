@@ -166,21 +166,42 @@ func (b *BootstrapScript) kubeEnv(cluster *kops.Cluster, ig *kops.InstanceGroup,
 	return bootConfig, nil
 }
 
+// EtcdClustersForInstanceGroup returns the etcd clusters hosted on ig.
+// When ig is referenced by at least one etcd cluster member, only those clusters are returned.
+// Otherwise, if ig carries a role that runs etcd, all configured etcd clusters are returned so
+// legacy or synthetic specs without matching member names keep their existing behavior.
+func EtcdClustersForInstanceGroup(cluster *kops.Cluster, ig *kops.InstanceGroup) []kops.EtcdClusterSpec {
+	var hosted []kops.EtcdClusterSpec
+	for _, etcdCluster := range cluster.Spec.EtcdClusters {
+		for _, member := range etcdCluster.Members {
+			if fi.ValueOf(member.InstanceGroup) == ig.Name {
+				hosted = append(hosted, etcdCluster)
+				break
+			}
+		}
+	}
+	if len(hosted) > 0 {
+		return hosted
+	}
+	if ig.RunsEtcd() {
+		return cluster.Spec.EtcdClusters
+	}
+	return nil
+}
+
 func KeypairNamesForInstanceGroup(cluster *kops.Cluster, ig *kops.InstanceGroup) []string {
 	keypairs := []string{"kubernetes-ca"}
 
-	// Add keypairs for default etcd clusters (main, events, and leases, not cilium)
-	if ig.RunsEtcd() {
-		for _, etcdCluster := range cluster.Spec.EtcdClusters {
-			k := etcdCluster.Name
-			if k != "events" && k != "main" && k != "leases" {
-				// Likely cilium
-				continue
-			}
-			keypairs = append(keypairs, "etcd-manager-ca-"+k, "etcd-peers-ca-"+k)
-			// The client ca certificate is shared between events, main, and leases etcd clusters
-			keypairs = append(keypairs, "etcd-clients-ca")
+	// Add keypairs for default etcd clusters (main, events, and leases, not cilium) hosted on this instance group.
+	for _, etcdCluster := range EtcdClustersForInstanceGroup(cluster, ig) {
+		k := etcdCluster.Name
+		if k != "events" && k != "main" && k != "leases" {
+			// Likely cilium
+			continue
 		}
+		keypairs = append(keypairs, "etcd-manager-ca-"+k, "etcd-peers-ca-"+k)
+		// The client ca certificate is shared between events, main, and leases etcd clusters
+		keypairs = append(keypairs, "etcd-clients-ca")
 	}
 
 	// Add keypair for discovery service CA if enabled

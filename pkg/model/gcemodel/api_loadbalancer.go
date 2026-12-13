@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/kops/pkg/apis/kops"
 	"k8s.io/kops/pkg/apis/kops/model"
+	"k8s.io/kops/pkg/collections"
 	"k8s.io/kops/pkg/wellknownports"
 	"k8s.io/kops/pkg/wellknownservices"
 	"k8s.io/kops/upup/pkg/fi"
@@ -163,6 +164,7 @@ func (b *APILoadBalancerBuilder) createInternalLB(c *fi.CloudupModelBuilderConte
 	// should reach it, which is what decides load balancer membership.
 	var apiIGMs []*gcetasks.InstanceGroupManager
 	var etcdIGMs []*gcetasks.InstanceGroupManager
+	etcdIGMsByIG := make(map[string]*gcetasks.InstanceGroupManager)
 	var kopsControllerIGMs []*gcetasks.InstanceGroupManager
 	requireEtcdLB := false
 	for _, ig := range b.AllInstanceGroups {
@@ -188,6 +190,7 @@ func (b *APILoadBalancerBuilder) createInternalLB(c *fi.CloudupModelBuilderConte
 		}
 		if servesEtcd {
 			etcdIGMs = append(etcdIGMs, igm)
+			etcdIGMsByIG[ig.Name] = igm
 		}
 		if servesKopsController {
 			kopsControllerIGMs = append(kopsControllerIGMs, igm)
@@ -342,7 +345,7 @@ func (b *APILoadBalancerBuilder) createInternalLB(c *fi.CloudupModelBuilderConte
 	}
 
 	if requireEtcdLB {
-		if err := b.createEtcdInternalLB(c, etcdIGMs); err != nil {
+		if err := b.createEtcdInternalLB(c, etcdIGMsByIG, etcdIGMs); err != nil {
 			return err
 		}
 	}
@@ -381,66 +384,261 @@ func (b *APILoadBalancerBuilder) linkToInstanceGroupManager(c *fi.CloudupModelBu
 	return igm
 }
 
-func (b *APILoadBalancerBuilder) createEtcdInternalLB(c *fi.CloudupModelBuilderContext, etcdIGMs []*gcetasks.InstanceGroupManager) error {
+type etcdStoreTarget struct {
+	name    string
+	port    int
+	service wellknownservices.WellKnownService
+	igms    []*gcetasks.InstanceGroupManager
+}
+
+func etcdStorePortAndService(name string) (int, wellknownservices.WellKnownService, bool) {
+	switch name {
+	case "main":
+		return wellknownports.EtcdMainClientPort, wellknownservices.EtcdMain, true
+	case "events":
+		return wellknownports.EtcdEventsClientPort, wellknownservices.EtcdEvents, true
+	case "leases":
+		return wellknownports.EtcdLeasesClientPort, wellknownservices.EtcdLeases, true
+	default:
+		return 0, "", false
+	}
+}
+
+func (b *APILoadBalancerBuilder) resolveEtcdStores(etcdIGMsByIG map[string]*gcetasks.InstanceGroupManager, fallbackIGMs []*gcetasks.InstanceGroupManager) []etcdStoreTarget {
+	allIGNames := collections.NewSet[string]()
+	for _, ig := range b.AllInstanceGroups {
+		allIGNames.Insert(ig.Name)
+	}
+
+	var stores []etcdStoreTarget
+	seen := collections.NewSet[string]()
+	anyMemberMatchedIG := false
+
+	for _, etcdCluster := range b.Cluster.Spec.EtcdClusters {
+		port, service, ok := etcdStorePortAndService(etcdCluster.Name)
+		if !ok || seen.Has(etcdCluster.Name) {
+			continue
+		}
+		seen.Insert(etcdCluster.Name)
+
+		memberIGs := collections.NewSet[string]()
+		for _, member := range etcdCluster.Members {
+			igName := fi.ValueOf(member.InstanceGroup)
+			if igName == "" {
+				continue
+			}
+			memberIGs.Insert(igName)
+			if allIGNames.Has(igName) {
+				anyMemberMatchedIG = true
+			}
+		}
+
+		var storeIGMs []*gcetasks.InstanceGroupManager
+		for _, ig := range b.AllInstanceGroups {
+			if !memberIGs.Has(ig.Name) {
+				continue
+			}
+			if igm, ok := etcdIGMsByIG[ig.Name]; ok {
+				storeIGMs = append(storeIGMs, igm)
+			}
+		}
+
+		stores = append(stores, etcdStoreTarget{
+			name:    etcdCluster.Name,
+			port:    port,
+			service: service,
+			igms:    storeIGMs,
+		})
+	}
+
+	if len(stores) == 0 {
+		return []etcdStoreTarget{
+			{
+				name:    "main",
+				port:    wellknownports.EtcdMainClientPort,
+				service: wellknownservices.EtcdMain,
+				igms:    fallbackIGMs,
+			},
+			{
+				name:    "events",
+				port:    wellknownports.EtcdEventsClientPort,
+				service: wellknownservices.EtcdEvents,
+				igms:    fallbackIGMs,
+			},
+		}
+	}
+
+	// Preserve compatibility with synthetic/legacy specs whose EtcdClusters member names
+	// do not correspond to any InstanceGroup in the cluster.
+	if !anyMemberMatchedIG {
+		for i := range stores {
+			stores[i].igms = fallbackIGMs
+		}
+	}
+
+	return stores
+}
+
+func sameBackendIGMs(a, b []*gcetasks.InstanceGroupManager) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if fi.ValueOf(a[i].Name) != fi.ValueOf(b[i].Name) {
+			return false
+		}
+	}
+	return true
+}
+
+func isSplitEtcdTopology(stores []etcdStoreTarget) bool {
+	if len(stores) < 2 {
+		return false
+	}
+	base := stores[0].igms
+	for _, store := range stores[1:] {
+		if !sameBackendIGMs(base, store.igms) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *APILoadBalancerBuilder) createEtcdInternalLB(c *fi.CloudupModelBuilderContext, etcdIGMsByIG map[string]*gcetasks.InstanceGroupManager, fallbackIGMs []*gcetasks.InstanceGroupManager) error {
 	clusterLabel := gce.LabelForCluster(b.ClusterName())
-	main_hc := &gcetasks.HealthCheck{
-		Name:      new(b.NameForHealthCheck("etcd-main")),
-		Port:      wellknownports.EtcdMainClientPort,
-		Protocol:  gcetasks.HealthCheckProtocolTCP,
-		Lifecycle: b.Lifecycle,
-	}
-	c.AddTask(main_hc)
-	bs := &gcetasks.BackendService{
-		Name:                  new(b.NameForBackendService("etcd")),
-		Protocol:              new("TCP"),
-		HealthChecks:          []*gcetasks.HealthCheck{main_hc /*event_hc,*/},
-		Lifecycle:             b.Lifecycle,
-		LoadBalancingScheme:   new("INTERNAL"),
-		InstanceGroupManagers: etcdIGMs,
-	}
-	c.AddTask(bs)
 	network, err := b.LinkToNetwork()
 	if err != nil {
 		return err
 	}
+
+	var apiSubnets []kops.ClusterSubnetSpec
 	for _, sn := range b.Cluster.Spec.Networking.Subnets {
-		var subnet *gcetasks.Subnet
 		for _, ig := range b.AllInstanceGroups {
 			if ig.RunsAPIServer() && slices.Contains(ig.Spec.Subnets, sn.Name) {
-				subnet = b.LinkToSubnet(&sn)
+				apiSubnets = append(apiSubnets, sn)
 				break
 			}
 		}
-		if subnet == nil {
-			continue
-		}
-
-		ipAddress := &gcetasks.Address{
-			Name:          new(b.NameForIPAddress("etcd-" + sn.Name)),
-			IPAddressType: new("INTERNAL"),
-			Purpose:       new("SHARED_LOADBALANCER_VIP"),
-			Subnetwork:    subnet,
-
-			WellKnownServices: []wellknownservices.WellKnownService{wellknownservices.EtcdMain},
-			Lifecycle:         b.Lifecycle,
-		}
-		c.AddTask(ipAddress)
-		c.AddTask(&gcetasks.ForwardingRule{
-			Name:                new(b.NameForForwardingRule("etcd-" + sn.Name)),
-			Lifecycle:           b.Lifecycle,
-			BackendService:      bs,
-			Ports:               []string{strconv.Itoa(wellknownports.EtcdMainClientPort), strconv.Itoa(wellknownports.EtcdEventsClientPort)},
-			IPAddress:           ipAddress,
-			IPProtocol:          "TCP",
-			LoadBalancingScheme: new("INTERNAL"),
-			Network:             network,
-			Subnetwork:          subnet,
-			Labels: map[string]string{
-				clusterLabel.Key: clusterLabel.Value,
-				"name":           "etcd-" + sn.Name,
-			},
-		})
 	}
+
+	stores := b.resolveEtcdStores(etcdIGMsByIG, fallbackIGMs)
+	if !isSplitEtcdTopology(stores) {
+		hcPort := stores[0].port
+		for _, store := range stores {
+			if store.name == "main" {
+				hcPort = store.port
+				break
+			}
+		}
+		mainHC := &gcetasks.HealthCheck{
+			Name:      new(b.NameForHealthCheck("etcd-main")),
+			Port:      int64(hcPort),
+			Protocol:  gcetasks.HealthCheckProtocolTCP,
+			Lifecycle: b.Lifecycle,
+		}
+		c.AddTask(mainHC)
+		bs := &gcetasks.BackendService{
+			Name:                  new(b.NameForBackendService("etcd")),
+			Protocol:              new("TCP"),
+			HealthChecks:          []*gcetasks.HealthCheck{mainHC},
+			Lifecycle:             b.Lifecycle,
+			LoadBalancingScheme:   new("INTERNAL"),
+			InstanceGroupManagers: stores[0].igms,
+		}
+		c.AddTask(bs)
+
+		ports := make([]string, 0, len(stores))
+		for _, store := range stores {
+			ports = append(ports, strconv.Itoa(store.port))
+		}
+
+		for _, sn := range apiSubnets {
+			subnet := b.LinkToSubnet(&sn)
+			ipAddress := &gcetasks.Address{
+				Name:          new(b.NameForIPAddress("etcd-" + sn.Name)),
+				IPAddressType: new("INTERNAL"),
+				Purpose:       new("SHARED_LOADBALANCER_VIP"),
+				Subnetwork:    subnet,
+
+				WellKnownServices: []wellknownservices.WellKnownService{wellknownservices.EtcdMain},
+				Lifecycle:         b.Lifecycle,
+			}
+			c.AddTask(ipAddress)
+			// Etcd forwarding rules never enable AllowGlobalAccess: etcd stays regional to
+			// the control-plane subnet and unreachable from external regional workers.
+			c.AddTask(&gcetasks.ForwardingRule{
+				Name:                new(b.NameForForwardingRule("etcd-" + sn.Name)),
+				Lifecycle:           b.Lifecycle,
+				BackendService:      bs,
+				Ports:               ports,
+				IPAddress:           ipAddress,
+				IPProtocol:          "TCP",
+				LoadBalancingScheme: new("INTERNAL"),
+				Network:             network,
+				Subnetwork:          subnet,
+				Labels: map[string]string{
+					clusterLabel.Key: clusterLabel.Value,
+					"name":           "etcd-" + sn.Name,
+				},
+			})
+		}
+		return nil
+	}
+
+	// Split etcd topology: each configured store gets its own health check, backend service
+	// containing only its member MIGs, regional internal VIP, and forwarding rule.
+	for _, store := range stores {
+		storeID := "etcd-" + store.name
+		hc := &gcetasks.HealthCheck{
+			Name:      new(b.NameForHealthCheck(storeID)),
+			Port:      int64(store.port),
+			Protocol:  gcetasks.HealthCheckProtocolTCP,
+			Lifecycle: b.Lifecycle,
+		}
+		c.AddTask(hc)
+
+		bs := &gcetasks.BackendService{
+			Name:                  new(b.NameForBackendService(storeID)),
+			Protocol:              new("TCP"),
+			HealthChecks:          []*gcetasks.HealthCheck{hc},
+			Lifecycle:             b.Lifecycle,
+			LoadBalancingScheme:   new("INTERNAL"),
+			InstanceGroupManagers: store.igms,
+		}
+		c.AddTask(bs)
+
+		for _, sn := range apiSubnets {
+			subnet := b.LinkToSubnet(&sn)
+			endpointName := storeID + "-" + sn.Name
+			ipAddress := &gcetasks.Address{
+				Name:              new(b.NameForIPAddress(endpointName)),
+				IPAddressType:     new("INTERNAL"),
+				Purpose:           new("SHARED_LOADBALANCER_VIP"),
+				Subnetwork:        subnet,
+				WellKnownServices: []wellknownservices.WellKnownService{store.service},
+				Lifecycle:         b.Lifecycle,
+			}
+			c.AddTask(ipAddress)
+			// Etcd forwarding rules never enable AllowGlobalAccess: etcd stays regional to
+			// the control-plane subnet and unreachable from external regional workers.
+			c.AddTask(&gcetasks.ForwardingRule{
+				Name:                new(b.NameForForwardingRule(endpointName)),
+				Lifecycle:           b.Lifecycle,
+				BackendService:      bs,
+				Ports:               []string{strconv.Itoa(store.port)},
+				IPAddress:           ipAddress,
+				IPProtocol:          "TCP",
+				LoadBalancingScheme: new("INTERNAL"),
+				Network:             network,
+				Subnetwork:          subnet,
+				Labels: map[string]string{
+					clusterLabel.Key: clusterLabel.Value,
+					"name":           endpointName,
+				},
+			})
+		}
+	}
+
 	return nil
 }
 

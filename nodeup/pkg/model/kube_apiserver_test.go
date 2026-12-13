@@ -17,9 +17,11 @@ limitations under the License.
 package model
 
 import (
+	"slices"
 	"testing"
 
 	"k8s.io/kops/pkg/apis/kops"
+	"k8s.io/kops/pkg/apis/nodeup"
 	"k8s.io/kops/pkg/flagbuilder"
 	"k8s.io/kops/upup/pkg/fi"
 	"k8s.io/kops/util/pkg/architectures"
@@ -226,4 +228,72 @@ func TestKubeAPIServerEnvBuilder(t *testing.T) {
 		builder := KubeAPIServerBuilder{NodeupModelContext: nodeupModelContext}
 		return builder.Build(target)
 	})
+}
+
+func TestKubeAPIServerBuilderSplitEtcdURLs(t *testing.T) {
+	cases := []struct {
+		name             string
+		role             kops.InstanceGroupRole
+		etcdManifests    []string
+		etcdClusterNames []string
+		wantEtcdServers  string
+		wantOverrides    string
+	}{
+		{
+			name:            "dedicated apiserver rewrites main events and leases to internal DNS names",
+			role:            kops.InstanceGroupRoleAPIServer,
+			wantEtcdServers: "--etcd-servers=https://main.etcd.internal.split.example.com:4001",
+			wantOverrides:   "--etcd-servers-overrides=/events#https://events.etcd.internal.split.example.com:4002,coordination.k8s.io/leases#https://leases.etcd.internal.split.example.com:4004",
+		},
+		{
+			name:             "hybrid apiserver hosting main locally rewrites only events and leases",
+			role:             "APIServer,Etcd",
+			etcdManifests:    []string{"manifests/etcd/main-hybrid-a.yaml"},
+			etcdClusterNames: []string{"main"},
+			wantEtcdServers:  "--etcd-servers=https://127.0.0.1:4001",
+			wantOverrides:    "--etcd-servers-overrides=/events#https://events.etcd.internal.split.example.com:4002,coordination.k8s.io/leases#https://leases.etcd.internal.split.example.com:4004",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := &NodeupModelContext{
+				BootConfig: &nodeup.BootConfig{
+					InstanceGroupRole: tc.role,
+				},
+				NodeupConfig: &nodeup.Config{
+					ClusterName:       "split.example.com",
+					KubernetesVersion: "1.32.0",
+					EtcdManifests:     tc.etcdManifests,
+					EtcdClusterNames:  tc.etcdClusterNames,
+					APIServerConfig: &nodeup.APIServerConfig{
+						KubeAPIServer: &kops.KubeAPIServerConfig{
+							SecurePort:  443,
+							EtcdServers: []string{"https://127.0.0.1:4001"},
+							EtcdServersOverrides: []string{
+								"/events#https://127.0.0.1:4002",
+								"coordination.k8s.io/leases#https://127.0.0.1:4004",
+							},
+						},
+					},
+				},
+			}
+			if err := ctx.Init(); err != nil {
+				t.Fatalf("Init failed: %v", err)
+			}
+
+			b := &KubeAPIServerBuilder{NodeupModelContext: ctx}
+			pod, err := b.buildPod(t.Context(), ctx.NodeupConfig.APIServerConfig.KubeAPIServer.DeepCopy())
+			if err != nil {
+				t.Fatalf("buildPod failed: %v", err)
+			}
+			args := pod.Spec.Containers[0].Args
+			if !slices.Contains(args, tc.wantEtcdServers) {
+				t.Errorf("apiserver args missing %q: %v", tc.wantEtcdServers, args)
+			}
+			if !slices.Contains(args, tc.wantOverrides) {
+				t.Errorf("apiserver args missing %q: %v", tc.wantOverrides, args)
+			}
+		})
+	}
 }

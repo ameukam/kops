@@ -17,6 +17,8 @@ limitations under the License.
 package gcemodel
 
 import (
+	"reflect"
+	"slices"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,6 +26,8 @@ import (
 	"k8s.io/kops/pkg/model"
 	"k8s.io/kops/pkg/model/iam"
 	"k8s.io/kops/pkg/testutils"
+	"k8s.io/kops/pkg/wellknownports"
+	"k8s.io/kops/pkg/wellknownservices"
 	"k8s.io/kops/upup/pkg/fi"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gce"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gcetasks"
@@ -152,5 +156,322 @@ func TestInternalLoadBalancerMultiRegionGlobalAccess(t *testing.T) {
 	}
 	if !fi.ValueOf(apiFR.AllowGlobalAccess) {
 		t.Errorf("api forwarding rule AllowGlobalAccess = %v, want true", apiFR.AllowGlobalAccess)
+	}
+}
+
+func newZonalInstanceGroup(name string, role kops.InstanceGroupRole, subnet, zone string) *kops.InstanceGroup {
+	return &kops.InstanceGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: kops.InstanceGroupSpec{
+			Role:    role,
+			Subnets: []string{subnet},
+			Zones:   []string{zone},
+		},
+	}
+}
+
+func etcdMembersForIGs(igs ...*kops.InstanceGroup) []kops.EtcdMemberSpec {
+	members := make([]kops.EtcdMemberSpec, 0, len(igs))
+	for i, ig := range igs {
+		members = append(members, kops.EtcdMemberSpec{
+			Name:          string(rune('a' + i)),
+			InstanceGroup: new(ig.Name),
+		})
+	}
+	return members
+}
+
+func assertBackendServiceMIGs(t *testing.T, b *APILoadBalancerBuilder, c *fi.CloudupModelBuilderContext, backendService string, expectedHC string, wantIGs []*kops.InstanceGroup) {
+	t.Helper()
+	task, ok := c.Tasks["BackendService/"+b.NameForBackendService(backendService)].(*gcetasks.BackendService)
+	if !ok {
+		t.Fatalf("backend service %q not found", backendService)
+	}
+	if len(task.HealthChecks) != 1 || fi.ValueOf(task.HealthChecks[0].Name) != b.NameForHealthCheck(expectedHC) {
+		t.Errorf("backend service %q health checks = %v, want [%q]", backendService, task.HealthChecks, b.NameForHealthCheck(expectedHC))
+	}
+	var got []string
+	for _, igm := range task.InstanceGroupManagers {
+		got = append(got, fi.ValueOf(igm.Name))
+	}
+	var want []string
+	for _, ig := range wantIGs {
+		want = append(want, gce.NameForInstanceGroupManager(b.Cluster.ObjectMeta.Name, ig.ObjectMeta.Name, ig.Spec.Zones[0]))
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("backend service %q MIGs = %v, want %v", backendService, got, want)
+	}
+}
+
+func TestSplitEtcdLoadBalancerMainAndEventsLeases(t *testing.T) {
+	cluster := testutils.BuildMinimalClusterGCE("split-etcd.example.com", "testproject")
+	cluster.Spec.API.LoadBalancer = &kops.LoadBalancerAccessSpec{
+		Type:              kops.LoadBalancerTypePublic,
+		UseForInternalAPI: true,
+	}
+	cluster.Spec.Networking.Topology = &kops.TopologySpec{DNS: kops.DNSTypeNone}
+	cluster.Spec.Networking.Subnets = []kops.ClusterSubnetSpec{
+		{Name: "us-central1", Region: "us-central1", CIDR: "10.0.0.0/20", Type: kops.SubnetTypePrivate},
+		// Second regional subnet triggers AllowGlobalAccess on API/kops-controller, never on etcd.
+		{Name: "us-east1", Region: "us-east1", CIDR: "10.1.0.0/20", Type: kops.SubnetTypePrivate},
+	}
+
+	mainIGs := []*kops.InstanceGroup{
+		newZonalInstanceGroup("etcd-main-1", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-a"),
+		newZonalInstanceGroup("etcd-main-2", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-b"),
+		newZonalInstanceGroup("etcd-main-3", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-c"),
+		newZonalInstanceGroup("etcd-main-4", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-a"),
+		newZonalInstanceGroup("etcd-main-5", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-b"),
+	}
+	auxIGs := []*kops.InstanceGroup{
+		newZonalInstanceGroup("etcd-aux-1", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-a"),
+		newZonalInstanceGroup("etcd-aux-2", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-b"),
+		newZonalInstanceGroup("etcd-aux-3", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-c"),
+	}
+	apiInternal := newZonalInstanceGroup("apiserver-internal", kops.InstanceGroupRoleAPIServer, "us-central1", "us-central1-a")
+	apiInternal.Spec.Services = []kops.WellKnownService{
+		kops.WellKnownServiceKubeAPIServerInternal,
+		kops.WellKnownServiceKopsController,
+	}
+	scheduler := newZonalInstanceGroup("scheduler", "APIServer,Scheduler", "us-central1", "us-central1-a")
+	nodes := newZonalInstanceGroup("nodes-east", kops.InstanceGroupRoleNode, "us-east1", "us-east1-b")
+
+	cluster.Spec.EtcdClusters = []kops.EtcdClusterSpec{
+		{Name: "main", Members: etcdMembersForIGs(mainIGs...)},
+		{Name: "events", Members: etcdMembersForIGs(auxIGs...)},
+		{Name: "leases", Members: etcdMembersForIGs(auxIGs...)},
+	}
+
+	allIGs := append([]*kops.InstanceGroup{apiInternal, scheduler, nodes}, mainIGs...)
+	allIGs = append(allIGs, auxIGs...)
+
+	b := &APILoadBalancerBuilder{
+		GCEModelContext: &GCEModelContext{
+			KopsModelContext: &model.KopsModelContext{
+				IAMModelContext:   iam.IAMModelContext{Cluster: cluster},
+				AllInstanceGroups: allIGs,
+				// Simulate a partial update of only nodes to verify ignored MIG linking too.
+				InstanceGroups: []*kops.InstanceGroup{nodes},
+			},
+		},
+		Lifecycle: fi.LifecycleSync,
+	}
+	c := &fi.CloudupModelBuilderContext{
+		Tasks:              make(map[string]fi.CloudupTask),
+		LifecycleOverrides: map[string]fi.Lifecycle{"InstanceGroupManager": fi.LifecycleSync},
+	}
+	if err := b.Build(c); err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+
+	// Legacy unified etcd resources must not be created when stores have different backend sets.
+	if c.Tasks["BackendService/"+b.NameForBackendService("etcd")] != nil {
+		t.Errorf("unexpected legacy unified etcd BackendService")
+	}
+	if c.Tasks["ForwardingRule/"+b.NameForForwardingRule("etcd-us-central1")] != nil {
+		t.Errorf("unexpected legacy unified etcd ForwardingRule")
+	}
+
+	// API and kops-controller keep global access for multi-region workers.
+	for _, name := range []string{"api-us-central1", "kops-controller-us-central1"} {
+		fr, ok := c.Tasks["ForwardingRule/"+b.NameForForwardingRule(name)].(*gcetasks.ForwardingRule)
+		if !ok {
+			t.Fatalf("forwarding rule %q not found", name)
+		}
+		if !fi.ValueOf(fr.AllowGlobalAccess) {
+			t.Errorf("forwarding rule %q AllowGlobalAccess = %v, want true", name, fr.AllowGlobalAccess)
+		}
+	}
+
+	wantStores := []struct {
+		store   string
+		port    int64
+		portStr string
+		service wellknownservices.WellKnownService
+		igs     []*kops.InstanceGroup
+	}{
+		{"etcd-main", wellknownports.EtcdMainClientPort, "4001", wellknownservices.EtcdMain, mainIGs},
+		{"etcd-events", wellknownports.EtcdEventsClientPort, "4002", wellknownservices.EtcdEvents, auxIGs},
+		{"etcd-leases", wellknownports.EtcdLeasesClientPort, "4004", wellknownservices.EtcdLeases, auxIGs},
+	}
+
+	for _, want := range wantStores {
+		hc, ok := c.Tasks["HealthCheck/"+b.NameForHealthCheck(want.store)].(*gcetasks.HealthCheck)
+		if !ok {
+			t.Fatalf("health check %q not found", want.store)
+		}
+		if hc.Port != want.port || hc.Protocol != gcetasks.HealthCheckProtocolTCP {
+			t.Errorf("health check %q = (%d, %q), want (%d, %q)", want.store, hc.Port, hc.Protocol, want.port, gcetasks.HealthCheckProtocolTCP)
+		}
+
+		assertBackendServiceMIGs(t, b, c, want.store, want.store, want.igs)
+		for _, ig := range want.igs {
+			migName := gce.NameForInstanceGroupManager(cluster.Name, ig.Name, ig.Spec.Zones[0])
+			igm, ok := c.Tasks["InstanceGroupManager/"+migName].(*gcetasks.InstanceGroupManager)
+			if !ok || igm.Lifecycle != fi.LifecycleIgnore {
+				t.Errorf("MIG %q lifecycle = %v, want Ignore", migName, igm)
+			}
+		}
+
+		endpointName := want.store + "-us-central1"
+		addr, ok := c.Tasks["Address/"+b.NameForIPAddress(endpointName)].(*gcetasks.Address)
+		if !ok {
+			t.Fatalf("address %q not found", endpointName)
+		}
+		if !reflect.DeepEqual(addr.WellKnownServices, []wellknownservices.WellKnownService{want.service}) {
+			t.Errorf("address %q WellKnownServices = %v, want [%q]", endpointName, addr.WellKnownServices, want.service)
+		}
+
+		fr, ok := c.Tasks["ForwardingRule/"+b.NameForForwardingRule(endpointName)].(*gcetasks.ForwardingRule)
+		if !ok {
+			t.Fatalf("forwarding rule %q not found", endpointName)
+		}
+		if !reflect.DeepEqual(fr.Ports, []string{want.portStr}) {
+			t.Errorf("forwarding rule %q ports = %v, want [%q]", endpointName, fr.Ports, want.portStr)
+		}
+		if fr.AllowGlobalAccess != nil && *fr.AllowGlobalAccess {
+			t.Errorf("forwarding rule %q must not enable AllowGlobalAccess, got true", endpointName)
+		}
+		if fi.ValueOf(fr.BackendService.Name) != b.NameForBackendService(want.store) {
+			t.Errorf("forwarding rule %q backend = %q, want %q", endpointName, fi.ValueOf(fr.BackendService.Name), b.NameForBackendService(want.store))
+		}
+		if fi.ValueOf(fr.IPAddress.Name) != b.NameForIPAddress(endpointName) {
+			t.Errorf("forwarding rule %q address = %q, want %q", endpointName, fi.ValueOf(fr.IPAddress.Name), b.NameForIPAddress(endpointName))
+		}
+
+		// Worker-only region subnet must not receive etcd forwarding rules or addresses.
+		if c.Tasks["ForwardingRule/"+b.NameForForwardingRule(want.store+"-us-east1")] != nil {
+			t.Errorf("unexpected etcd forwarding rule in worker-only subnet us-east1 for %q", want.store)
+		}
+	}
+}
+
+func TestSplitEtcdLoadBalancerDisjointStoresAndServiceOptOut(t *testing.T) {
+	cluster := testutils.BuildMinimalClusterGCE("disjoint-etcd.example.com", "testproject")
+	cluster.Spec.API.LoadBalancer = &kops.LoadBalancerAccessSpec{Type: kops.LoadBalancerTypeInternal}
+	cluster.Spec.Networking.Topology = &kops.TopologySpec{DNS: kops.DNSTypeNone}
+	cluster.Spec.Networking.Subnets = []kops.ClusterSubnetSpec{
+		{Name: "us-central1", Region: "us-central1", CIDR: "10.0.0.0/20", Type: kops.SubnetTypePrivate},
+	}
+
+	mainIGs := []*kops.InstanceGroup{
+		newZonalInstanceGroup("etcd-main-a", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-a"),
+		newZonalInstanceGroup("etcd-main-b", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-b"),
+		newZonalInstanceGroup("etcd-main-c", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-c"),
+	}
+	eventsIGs := []*kops.InstanceGroup{
+		newZonalInstanceGroup("etcd-events-a", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-a"),
+		newZonalInstanceGroup("etcd-events-b", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-b"),
+		newZonalInstanceGroup("etcd-events-c", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-c"),
+	}
+	leasesIGs := []*kops.InstanceGroup{
+		newZonalInstanceGroup("etcd-leases-a", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-a"),
+		newZonalInstanceGroup("etcd-leases-b", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-b"),
+		newZonalInstanceGroup("etcd-leases-c", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-c"),
+	}
+	// Opt one leases group out via spec.services to confirm existing service filtering is respected.
+	leasesIGs[2].Spec.Services = []kops.WellKnownService{}
+
+	apiserver := newZonalInstanceGroup("apiserver", kops.InstanceGroupRoleAPIServer, "us-central1", "us-central1-a")
+
+	cluster.Spec.EtcdClusters = []kops.EtcdClusterSpec{
+		{Name: "main", Members: etcdMembersForIGs(mainIGs...)},
+		{Name: "events", Members: etcdMembersForIGs(eventsIGs...)},
+		{Name: "leases", Members: etcdMembersForIGs(leasesIGs...)},
+	}
+
+	allIGs := []*kops.InstanceGroup{apiserver}
+	allIGs = append(allIGs, mainIGs...)
+	allIGs = append(allIGs, eventsIGs...)
+	allIGs = append(allIGs, leasesIGs...)
+
+	b := &APILoadBalancerBuilder{
+		GCEModelContext: &GCEModelContext{
+			KopsModelContext: &model.KopsModelContext{
+				IAMModelContext:   iam.IAMModelContext{Cluster: cluster},
+				AllInstanceGroups: allIGs,
+				InstanceGroups:    allIGs,
+			},
+		},
+		Lifecycle: fi.LifecycleSync,
+	}
+	c := &fi.CloudupModelBuilderContext{Tasks: make(map[string]fi.CloudupTask)}
+	if err := b.Build(c); err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+
+	assertBackendServiceMIGs(t, b, c, "etcd-main", "etcd-main", mainIGs)
+	assertBackendServiceMIGs(t, b, c, "etcd-events", "etcd-events", eventsIGs)
+	assertBackendServiceMIGs(t, b, c, "etcd-leases", "etcd-leases", leasesIGs[:2])
+}
+
+func TestUnifiedEtcdLoadBalancerPreservesLegacyNamesAndConfiguredPorts(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		stores    []string
+		wantPorts []string
+	}{
+		{
+			name:      "main and events",
+			stores:    []string{"main", "events"},
+			wantPorts: []string{"4001", "4002"},
+		},
+		{
+			name:      "main events and leases on same hosts",
+			stores:    []string{"main", "events", "leases"},
+			wantPorts: []string{"4001", "4002", "4004"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := testutils.BuildMinimalClusterGCE("unified-etcd.example.com", "testproject")
+			cluster.Spec.API.LoadBalancer = &kops.LoadBalancerAccessSpec{Type: kops.LoadBalancerTypeInternal}
+			cluster.Spec.Networking.Topology = &kops.TopologySpec{DNS: kops.DNSTypeNone}
+			cluster.Spec.Networking.Subnets = []kops.ClusterSubnetSpec{
+				{Name: "us-central1", Region: "us-central1", CIDR: "10.0.0.0/20", Type: kops.SubnetTypePrivate},
+				{Name: "us-east1", Region: "us-east1", CIDR: "10.1.0.0/20", Type: kops.SubnetTypePrivate},
+			}
+
+			etcdIG := newZonalInstanceGroup("etcd-a", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-a")
+			apiIG := newZonalInstanceGroup("apiserver-a", kops.InstanceGroupRoleAPIServer, "us-central1", "us-central1-a")
+
+			cluster.Spec.EtcdClusters = nil
+			for _, store := range tc.stores {
+				cluster.Spec.EtcdClusters = append(cluster.Spec.EtcdClusters, kops.EtcdClusterSpec{
+					Name:    store,
+					Members: etcdMembersForIGs(etcdIG),
+				})
+			}
+
+			allIGs := []*kops.InstanceGroup{apiIG, etcdIG}
+			b := &APILoadBalancerBuilder{
+				GCEModelContext: &GCEModelContext{
+					KopsModelContext: &model.KopsModelContext{
+						IAMModelContext:   iam.IAMModelContext{Cluster: cluster},
+						AllInstanceGroups: allIGs,
+						InstanceGroups:    allIGs,
+					},
+				},
+				Lifecycle: fi.LifecycleSync,
+			}
+			c := &fi.CloudupModelBuilderContext{Tasks: make(map[string]fi.CloudupTask)}
+			if err := b.Build(c); err != nil {
+				t.Fatalf("Build failed: %v", err)
+			}
+
+			assertBackendServiceMIGs(t, b, c, "etcd", "etcd-main", []*kops.InstanceGroup{etcdIG})
+			fr, ok := c.Tasks["ForwardingRule/"+b.NameForForwardingRule("etcd-us-central1")].(*gcetasks.ForwardingRule)
+			if !ok {
+				t.Fatalf("unified etcd forwarding rule not found")
+			}
+			if !slices.Equal(fr.Ports, tc.wantPorts) {
+				t.Errorf("unified etcd forwarding rule ports = %v, want %v", fr.Ports, tc.wantPorts)
+			}
+			if fr.AllowGlobalAccess != nil && *fr.AllowGlobalAccess {
+				t.Errorf("unified etcd forwarding rule must not enable AllowGlobalAccess")
+			}
+			if c.Tasks["BackendService/"+b.NameForBackendService("etcd-events")] != nil {
+				t.Errorf("unexpected split etcd-events BackendService for unified topology")
+			}
+		})
 	}
 }

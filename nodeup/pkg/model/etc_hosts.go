@@ -57,16 +57,34 @@ func (b *EtcHostsBuilder) Build(c *fi.NodeupModelBuilderContext) error {
 		})
 	}
 
-	if b.HasAPIServer && !b.IsMaster {
-		// APIServer only, no Etcd, need to point to the Etcd
-		task.Records = append(task.Records, nodetasks.HostRecord{
-			Hostname:  "main.etcd.internal." + b.NodeupConfig.ClusterName,
-			Addresses: b.BootConfig.EtcdIPs,
-		})
-		task.Records = append(task.Records, nodetasks.HostRecord{
-			Hostname:  "events.etcd.internal." + b.NodeupConfig.ClusterName,
-			Addresses: b.BootConfig.EtcdIPs,
-		})
+	if b.HasAPIServer {
+		if !b.HostsEtcd {
+			// APIServer without local etcd: point each etcd store name to its load balancer.
+			for _, store := range []string{"main", "events", "leases"} {
+				addresses := b.BootConfig.EtcdIPs
+				if len(b.BootConfig.EtcdClusterIPs) > 0 {
+					addresses = b.BootConfig.EtcdClusterIPs[store]
+				}
+				task.Records = append(task.Records, nodetasks.HostRecord{
+					Hostname:  store + ".etcd.internal." + b.NodeupConfig.ClusterName,
+					Addresses: addresses,
+				})
+			}
+		} else if len(b.BootConfig.EtcdClusterIPs) > 0 {
+			// Hybrid APIServer hosting only a subset of etcd stores locally: point remote stores
+			// to their respective load balancers.
+			for _, store := range []string{"main", "events", "leases"} {
+				if b.hostsEtcdCluster(store) {
+					continue
+				}
+				if addresses := b.BootConfig.EtcdClusterIPs[store]; len(addresses) > 0 {
+					task.Records = append(task.Records, nodetasks.HostRecord{
+						Hostname:  store + ".etcd.internal." + b.NodeupConfig.ClusterName,
+						Addresses: addresses,
+					})
+				}
+			}
+		}
 	}
 
 	if len(task.Records) != 0 {

@@ -176,6 +176,9 @@ type BootConfig struct {
 	// EtcdIPs holds the address of the load balancer to use if Etcd is not local.
 	// This field is used for adding an alias for the *.etcd.internal. in /etc/hosts when etcd is not local
 	EtcdIPs []string `json:",omitempty"`
+	// EtcdClusterIPs maps an etcd cluster name (such as "main", "events", or "leases") to the
+	// load balancer addresses for that store when etcd clusters use separate endpoints.
+	EtcdClusterIPs map[string][]string `json:",omitempty"`
 }
 
 type ConfigServerOptions struct {

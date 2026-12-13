@@ -2468,6 +2468,54 @@ func TestCrossValidateExternalInstanceGroup(t *testing.T) {
 				"Invalid value::spec.zones[5]",
 			},
 		},
+		{
+			desc:    "minSize rejected even when zero",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.MinSize = new(int32(0))
+			},
+			expected: []string{"Forbidden::spec.minSize"},
+		},
+		{
+			desc:    "maxSize rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.MaxSize = new(int32(10))
+			},
+			expected: []string{"Forbidden::spec.maxSize"},
+		},
+		{
+			desc:    "autoscale true rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Autoscale = new(true)
+			},
+			expected: []string{"Forbidden::spec.autoscale"},
+		},
+		{
+			desc:    "autoscale false rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Autoscale = new(false)
+			},
+			expected: []string{"Forbidden::spec.autoscale"},
+		},
+		{
+			desc:    "autoscalePriority rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.AutoscalePriority = 10
+			},
+			expected: []string{"Forbidden::spec.autoscalePriority"},
+		},
+		{
+			desc:    "unknown manager rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Manager = "Unknown"
+			},
+			expected: []string{"Unsupported value::spec.manager"},
+		},
 	}
 
 	for _, g := range grid {

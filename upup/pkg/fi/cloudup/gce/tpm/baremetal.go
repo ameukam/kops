@@ -21,7 +21,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	cryptorand "crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/pem"
 	"fmt"
 	"slices"
@@ -59,6 +61,33 @@ const (
 var SupportedBareMetalMachineTypes = []string{
 	MachineTypeC3Highmem192Metal,
 	MachineTypeC4Standard288Metal,
+}
+
+// BareMetalAuthTokenData is the signed payload for GCE bare-metal node bootstrap authentication.
+type BareMetalAuthTokenData struct {
+	// ClusterName is the kOps cluster name this bootstrap request targets.
+	ClusterName string `json:"clusterName,omitempty"`
+
+	// GCPProjectID is the GCP project of the instance.
+	GCPProjectID string `json:"gcpProjectID,omitempty"`
+
+	// Zone is the exact GCE zone name of the instance.
+	Zone string `json:"zone,omitempty"`
+
+	// Instance is the GCE instance name.
+	Instance string `json:"instance,omitempty"`
+
+	// InstanceID is the exact numeric GCE instance ID.
+	InstanceID string `json:"instanceID,omitempty"`
+
+	// RequestHash is the SHA-256 hash of the HTTP request body.
+	RequestHash []byte `json:"requestHash,omitempty"`
+
+	// Timestamp is the Unix timestamp (seconds) when the token was created.
+	Timestamp int64 `json:"timestamp,omitempty"`
+
+	// Audience is the audience for this request.
+	Audience string `json:"audience,omitempty"`
 }
 
 // IsSupportedBareMetalMachineType reports whether machineType (either a bare
@@ -155,4 +184,41 @@ func ValidateBareMetalPrivateKey(signer crypto.Signer) error {
 		return fmt.Errorf("private key is nil")
 	}
 	return ValidateBareMetalPublicKey(signer.Public())
+}
+
+// SignBareMetalPayload signs payload with a supported bare-metal bootstrap private key.
+func SignBareMetalPayload(signer crypto.Signer, payload []byte) ([]byte, error) {
+	if err := ValidateBareMetalPrivateKey(signer); err != nil {
+		return nil, err
+	}
+
+	switch signer.Public().(type) {
+	case ed25519.PublicKey:
+		return signer.Sign(cryptorand.Reader, payload, crypto.Hash(0))
+	case *ecdsa.PublicKey, *rsa.PublicKey:
+		digest := sha256.Sum256(payload)
+		return signer.Sign(cryptorand.Reader, digest[:], crypto.SHA256)
+	default:
+		return nil, fmt.Errorf("unsupported signing key type %T", signer.Public())
+	}
+}
+
+// VerifyBareMetalSignature verifies signature over payload against a validated bare-metal public key.
+func VerifyBareMetalSignature(pub crypto.PublicKey, payload []byte, signature []byte) bool {
+	if len(signature) == 0 || ValidateBareMetalPublicKey(pub) != nil {
+		return false
+	}
+
+	switch k := pub.(type) {
+	case ed25519.PublicKey:
+		return ed25519.Verify(k, payload, signature)
+	case *ecdsa.PublicKey:
+		digest := sha256.Sum256(payload)
+		return ecdsa.VerifyASN1(k, digest[:], signature)
+	case *rsa.PublicKey:
+		digest := sha256.Sum256(payload)
+		return rsa.VerifyPKCS1v15(k, crypto.SHA256, digest[:], signature) == nil
+	default:
+		return false
+	}
 }

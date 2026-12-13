@@ -17,9 +17,12 @@ limitations under the License.
 package gcetasks
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -78,6 +81,15 @@ type InstanceTemplate struct {
 
 	// StackType indicates the address families supported (IPV4_IPV6 or IPV4_ONLY)
 	StackType *string
+
+	// EnableNestedVirtualization enables nested virtualization via AdvancedMachineFeatures.
+	EnableNestedVirtualization *bool
+
+	// NicType specifies the virtual network interface type (GVNIC, IDPF, or VIRTIO_NET).
+	NicType *string
+
+	// TotalEgressBandwidthTier specifies the per-VM egress bandwidth tier (DEFAULT or TIER_1).
+	TotalEgressBandwidthTier *string
 
 	// ID is the actual name
 	ID *string
@@ -146,11 +158,27 @@ func (e *InstanceTemplate) Find(c *fi.CloudupContext) (*InstanceTemplate, error)
 			actual.Preemptible = &p.Scheduling.Preemptible
 			actual.GCPProvisioningModel = &p.Scheduling.ProvisioningModel
 		}
+
+		enableNestedVirtualization := false
+		if p.AdvancedMachineFeatures != nil {
+			enableNestedVirtualization = p.AdvancedMachineFeatures.EnableNestedVirtualization
+		}
+		actual.EnableNestedVirtualization = &enableNestedVirtualization
+
+		totalEgressBandwidthTier := "DEFAULT"
+		if p.NetworkPerformanceConfig != nil && p.NetworkPerformanceConfig.TotalEgressBandwidthTier != "" {
+			totalEgressBandwidthTier = p.NetworkPerformanceConfig.TotalEgressBandwidthTier
+		}
+		actual.TotalEgressBandwidthTier = &totalEgressBandwidthTier
+
 		if len(p.NetworkInterfaces) != 0 {
 			ni := p.NetworkInterfaces[0]
 			actual.Network = &Network{Name: new(lastComponent(ni.Network))}
 			if ni.StackType != "" {
 				actual.StackType = &ni.StackType
+			}
+			if ni.NicType != "" && ni.NicType != "UNSPECIFIED_NIC_TYPE" {
+				actual.NicType = new(ni.NicType)
 			}
 
 			if len(ni.AliasIpRanges) != 0 {
@@ -392,6 +420,9 @@ func (e *InstanceTemplate) mapToGCE(project string, region string) (*compute.Ins
 	if e.StackType != nil {
 		ni.StackType = fi.ValueOf(e.StackType)
 	}
+	if nicType := fi.ValueOf(e.NicType); nicType != "" {
+		ni.NicType = nicType
+	}
 
 	if e.Subnet != nil {
 		subnetRegion := region
@@ -400,11 +431,11 @@ func (e *InstanceTemplate) mapToGCE(project string, region string) (*compute.Ins
 		}
 		ni.Subnetwork = e.Subnet.URL(networkProject, subnetRegion)
 	}
-	if e.AliasIPRanges != nil {
-		for k, v := range e.AliasIPRanges {
+	if len(e.AliasIPRanges) > 0 {
+		for _, k := range slices.Sorted(maps.Keys(e.AliasIPRanges)) {
 			ni.AliasIpRanges = append(ni.AliasIpRanges, &compute.AliasIpRange{
 				SubnetworkRangeName: k,
-				IpCidrRange:         v,
+				IpCidrRange:         e.AliasIPRanges[k],
 			})
 		}
 	}
@@ -449,9 +480,25 @@ func (e *InstanceTemplate) mapToGCE(project string, region string) (*compute.Ins
 		}
 	}
 
+	var advancedMachineFeatures *compute.AdvancedMachineFeatures
+	if fi.ValueOf(e.EnableNestedVirtualization) {
+		advancedMachineFeatures = &compute.AdvancedMachineFeatures{
+			EnableNestedVirtualization: true,
+		}
+	}
+
+	var networkPerformanceConfig *compute.NetworkPerformanceConfig
+	if tier := fi.ValueOf(e.TotalEgressBandwidthTier); tier != "" {
+		networkPerformanceConfig = &compute.NetworkPerformanceConfig{
+			TotalEgressBandwidthTier: tier,
+		}
+	}
+
 	i := &compute.InstanceTemplate{
 		Kind: "compute#instanceTemplate",
 		Properties: &compute.InstanceProperties{
+			AdvancedMachineFeatures: advancedMachineFeatures,
+
 			CanIpForward: *e.CanIPForward,
 
 			Disks: disks,
@@ -465,7 +512,8 @@ func (e *InstanceTemplate) mapToGCE(project string, region string) (*compute.Ins
 				Items: metadataItems,
 			},
 
-			NetworkInterfaces: networkInterfaces,
+			NetworkInterfaces:        networkInterfaces,
+			NetworkPerformanceConfig: networkPerformanceConfig,
 
 			Scheduling: scheduling,
 
@@ -490,13 +538,64 @@ func matches(l, r *compute.InstanceTemplate) bool {
 		c := *v
 		if c.Metadata != nil {
 			cm := *c.Metadata
+			cm.Fingerprint = ""
+			cm.Items = append([]*compute.MetadataItems(nil), cm.Items...)
+			sort.Sort(ByKey(cm.Items))
 			c.Metadata = &cm
-			c.Metadata.Fingerprint = ""
-			sort.Sort(ByKey(c.Metadata.Items))
 		}
-		// Ignore output fields
-		for _, ni := range c.NetworkInterfaces {
-			ni.Name = ""
+		if len(c.NetworkInterfaces) > 0 {
+			nis := make([]*compute.NetworkInterface, len(c.NetworkInterfaces))
+			for idx, ni := range c.NetworkInterfaces {
+				niCopy := *ni
+				// Ignore output fields
+				niCopy.Name = ""
+				if niCopy.NicType == "UNSPECIFIED_NIC_TYPE" {
+					niCopy.NicType = ""
+				}
+				if len(niCopy.AliasIpRanges) == 0 {
+					niCopy.AliasIpRanges = nil
+				} else {
+					ranges := make([]*compute.AliasIpRange, len(niCopy.AliasIpRanges))
+					for j, r := range niCopy.AliasIpRanges {
+						rCopy := *r
+						ranges[j] = &rCopy
+					}
+					slices.SortFunc(ranges, func(a, b *compute.AliasIpRange) int {
+						if d := cmp.Compare(a.SubnetworkRangeName, b.SubnetworkRangeName); d != 0 {
+							return d
+						}
+						return cmp.Compare(a.IpCidrRange, b.IpCidrRange)
+					})
+					niCopy.AliasIpRanges = ranges
+				}
+				nis[idx] = &niCopy
+			}
+			c.NetworkInterfaces = nis
+		}
+		if c.AdvancedMachineFeatures != nil {
+			amf := *c.AdvancedMachineFeatures
+			amf.ForceSendFields = nil
+			amf.NullFields = nil
+			if !amf.EnableNestedVirtualization &&
+				!amf.EnableUefiNetworking &&
+				amf.PerformanceMonitoringUnit == "" &&
+				amf.ThreadsPerCore == 0 &&
+				amf.TurboMode == "" &&
+				amf.VisibleCoreCount == 0 {
+				c.AdvancedMachineFeatures = nil
+			} else {
+				c.AdvancedMachineFeatures = &amf
+			}
+		}
+		if c.NetworkPerformanceConfig != nil {
+			npc := *c.NetworkPerformanceConfig
+			npc.ForceSendFields = nil
+			npc.NullFields = nil
+			if npc.TotalEgressBandwidthTier == "" || npc.TotalEgressBandwidthTier == "DEFAULT" {
+				c.NetworkPerformanceConfig = nil
+			} else {
+				c.NetworkPerformanceConfig = &npc
+			}
 		}
 		return &c
 	}
@@ -564,19 +663,29 @@ func (_ *InstanceTemplate) RenderGCE(t *gce.GCEAPITarget, a, e, changes *Instanc
 }
 
 type terraformInstanceTemplate struct {
-	Lifecycle         *terraform.Lifecycle                     `cty:"lifecycle"`
-	NamePrefix        string                                   `cty:"name_prefix"`
-	Region            *string                                  `cty:"region"`
-	CanIPForward      bool                                     `cty:"can_ip_forward"`
-	MachineType       string                                   `cty:"machine_type"`
-	ServiceAccounts   []*terraformTemplateServiceAccount       `cty:"service_account"`
-	Scheduling        *terraformScheduling                     `cty:"scheduling"`
-	Disks             []*terraformInstanceTemplateAttachedDisk `cty:"disk"`
-	Labels            map[string]string                        `cty:"labels"`
-	NetworkInterfaces []*terraformNetworkInterface             `cty:"network_interface"`
-	Metadata          map[string]*terraformWriter.Literal      `cty:"metadata"`
-	Tags              []string                                 `cty:"tags"`
-	GuestAccelerator  []*terraformGuestAccelerator             `cty:"guest_accelerator"`
+	Lifecycle                *terraform.Lifecycle                     `cty:"lifecycle"`
+	NamePrefix               string                                   `cty:"name_prefix"`
+	Region                   *string                                  `cty:"region"`
+	AdvancedMachineFeatures  *terraformAdvancedMachineFeatures        `cty:"advanced_machine_features"`
+	CanIPForward             bool                                     `cty:"can_ip_forward"`
+	MachineType              string                                   `cty:"machine_type"`
+	ServiceAccounts          []*terraformTemplateServiceAccount       `cty:"service_account"`
+	Scheduling               *terraformScheduling                     `cty:"scheduling"`
+	Disks                    []*terraformInstanceTemplateAttachedDisk `cty:"disk"`
+	Labels                   map[string]string                        `cty:"labels"`
+	NetworkInterfaces        []*terraformNetworkInterface             `cty:"network_interface"`
+	NetworkPerformanceConfig *terraformNetworkPerformanceConfig       `cty:"network_performance_config"`
+	Metadata                 map[string]*terraformWriter.Literal      `cty:"metadata"`
+	Tags                     []string                                 `cty:"tags"`
+	GuestAccelerator         []*terraformGuestAccelerator             `cty:"guest_accelerator"`
+}
+
+type terraformAdvancedMachineFeatures struct {
+	EnableNestedVirtualization bool `cty:"enable_nested_virtualization"`
+}
+
+type terraformNetworkPerformanceConfig struct {
+	TotalEgressBandwidthTier string `cty:"total_egress_bandwidth_tier"`
 }
 
 type terraformTemplateServiceAccount struct {
@@ -610,10 +719,17 @@ type terraformInstanceTemplateAttachedDisk struct {
 }
 
 type terraformNetworkInterface struct {
-	Network      *terraformWriter.Literal `cty:"network"`
-	Subnetwork   *terraformWriter.Literal `cty:"subnetwork"`
-	AccessConfig []*terraformAccessConfig `cty:"access_config"`
-	StackType    *string                  `cty:"stack_type"`
+	Network       *terraformWriter.Literal `cty:"network"`
+	Subnetwork    *terraformWriter.Literal `cty:"subnetwork"`
+	AccessConfig  []*terraformAccessConfig `cty:"access_config"`
+	AliasIPRanges []*terraformAliasIPRange `cty:"alias_ip_range"`
+	NicType       *string                  `cty:"nic_type"`
+	StackType     *string                  `cty:"stack_type"`
+}
+
+type terraformAliasIPRange struct {
+	IPCIDRRange         string  `cty:"ip_cidr_range"`
+	SubnetworkRangeName *string `cty:"subnetwork_range_name"`
 }
 
 type terraformAccessConfig struct {
@@ -636,6 +752,9 @@ func addNetworks(stackType *string, network *Network, subnet *Subnet, networkInt
 		if subnet != nil {
 			tf.Subnetwork = subnet.TerraformLink()
 		}
+		if g.NicType != "" {
+			tf.NicType = new(g.NicType)
+		}
 		for _, gac := range g.AccessConfigs {
 			tac := &terraformAccessConfig{}
 			natIP := gac.NatIP
@@ -644,6 +763,15 @@ func addNetworks(stackType *string, network *Network, subnet *Subnet, networkInt
 			}
 
 			tf.AccessConfig = append(tf.AccessConfig, tac)
+		}
+		for _, r := range g.AliasIpRanges {
+			tair := &terraformAliasIPRange{
+				IPCIDRRange: r.IpCidrRange,
+			}
+			if r.SubnetworkRangeName != "" {
+				tair.SubnetworkRangeName = new(r.SubnetworkRangeName)
+			}
+			tf.AliasIPRanges = append(tf.AliasIPRanges, tair)
 		}
 
 		ni = append(ni, tf)
@@ -742,6 +870,18 @@ func (_ *InstanceTemplate) RenderTerraform(t *terraform.TerraformTarget, a, e, c
 	}
 
 	tf.NetworkInterfaces = addNetworks(e.StackType, e.Network, e.Subnet, i.Properties.NetworkInterfaces)
+
+	if i.Properties.AdvancedMachineFeatures != nil && i.Properties.AdvancedMachineFeatures.EnableNestedVirtualization {
+		tf.AdvancedMachineFeatures = &terraformAdvancedMachineFeatures{
+			EnableNestedVirtualization: true,
+		}
+	}
+
+	if i.Properties.NetworkPerformanceConfig != nil && i.Properties.NetworkPerformanceConfig.TotalEgressBandwidthTier != "" {
+		tf.NetworkPerformanceConfig = &terraformNetworkPerformanceConfig{
+			TotalEgressBandwidthTier: i.Properties.NetworkPerformanceConfig.TotalEgressBandwidthTier,
+		}
+	}
 
 	metadata, err := addMetadata(t, name, i.Properties.Metadata)
 	if err != nil {

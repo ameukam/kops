@@ -437,6 +437,49 @@ func TestBareMetalVerifierDenials(t *testing.T) {
 			},
 			wantErr: "does not support CAPI instances",
 		},
+		{
+			name: "regional MIG rejected",
+			mutateFake: func(f *fakeBMComputeAPI) {
+				f.instance.Metadata.Items[0].Value = ptr.To("projects/123456789012/regions/europe-west4/instanceGroupManagers/" + testBMMIG)
+			},
+			wantErr: "not managed by a zonal MIG",
+		},
+		{
+			name: "wrong-zone MIG rejected",
+			mutateFake: func(f *fakeBMComputeAPI) {
+				f.instance.Metadata.Items[0].Value = ptr.To("projects/123456789012/zones/europe-west4-a/instanceGroupManagers/" + testBMMIG)
+			},
+			wantErr: "not managed by a zonal MIG",
+		},
+		{
+			name: "instance not actually a MIG member rejected",
+			mutateFake: func(f *fakeBMComputeAPI) {
+				f.managedInstances = nil
+			},
+			wantErr: "not managed by mig",
+		},
+		{
+			name: "template cluster mismatch rejected",
+			mutateFake: func(f *fakeBMComputeAPI) {
+				f.instanceTemplate.Properties.Metadata.Items[0].Value = ptr.To("other.example.com")
+			},
+			wantErr: "clusterName does not match expected",
+		},
+		{
+			name: "template instance group mismatch vs pin rejected",
+			mutateFake: func(f *fakeBMComputeAPI) {
+				f.instanceTemplate.Properties.Metadata.Items[1].Value = ptr.To("other-nodes")
+			},
+			wantErr: "does not match pinned instance group",
+		},
+		{
+			name: "pin stale after a zone change",
+			ig: &kops.InstanceGroup{
+				ObjectMeta: metav1.ObjectMeta{Name: testBMIG},
+				Spec:       kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleNode, Manager: kops.InstanceManagerExternal, Zones: []string{"europe-west4-c"}},
+			},
+			wantErr: "pinned zone or manager no longer matches",
+		},
 	}
 
 	for _, tc := range tests {

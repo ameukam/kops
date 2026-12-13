@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/kops/pkg/apis/kops"
 )
 
@@ -128,4 +129,77 @@ func TestUseStartupScript(t *testing.T) {
 			assert.Equal(t, tc.want, UseStartupScript(tc.gce, tc.ig))
 		})
 	}
+}
+
+func TestIsValidZone(t *testing.T) {
+	valid := []string{
+		"us-central1-a",
+		"us-east1-b",
+		"europe-west12-a",
+		"us-central1-ai1a",
+		"us-test1-a",
+	}
+	for _, z := range valid {
+		assert.True(t, IsValidZone(z), "expected %q to be valid", z)
+	}
+
+	invalid := []string{
+		"",
+		"us-central1",
+		"us-central1-",
+		"us-central1-a-b",
+		"us-central-a",
+		"US-CENTRAL1-A",
+		"us-central1-a ",
+		"https://www.googleapis.com/compute/v1/projects/p/zones/us-central1-a",
+	}
+	for _, z := range invalid {
+		assert.False(t, IsValidZone(z), "expected %q to be invalid", z)
+	}
+}
+
+func TestClusterRegionsAndExternalWorkerGroupZones(t *testing.T) {
+	cluster := &kops.Cluster{
+		Spec: kops.ClusterSpec{
+			Networking: kops.NetworkingSpec{
+				Subnets: []kops.ClusterSubnetSpec{
+					{Name: "us-west1", Region: "us-west1"},
+				},
+			},
+		},
+	}
+	native := &kops.InstanceGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: "nodes"},
+		Spec: kops.InstanceGroupSpec{
+			Role:  kops.InstanceGroupRoleNode,
+			Zones: []string{"asia-east1-a"},
+		},
+	}
+	external := &kops.InstanceGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: "ext-east"},
+		Spec: kops.InstanceGroupSpec{
+			Manager: kops.InstanceManagerExternal,
+			Role:    kops.InstanceGroupRoleNode,
+			Zones:   []string{"us-east1-c", "us-east1-b", "us-east1-b"},
+		},
+	}
+
+	regions, err := ClusterRegions("us-central1", cluster, []*kops.InstanceGroup{native, external})
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"us-central1", "us-east1", "us-west1"}, regions)
+
+	groups, err := ExternalWorkerGroupZones([]*kops.InstanceGroup{native, external})
+	assert.NoError(t, err)
+	assert.Equal(t, map[string][]string{"ext-east": {"us-east1-b", "us-east1-c"}}, groups)
+
+	invalidExternal := &kops.InstanceGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: "ext-bad"},
+		Spec: kops.InstanceGroupSpec{
+			Manager: kops.InstanceManagerExternal,
+			Role:    kops.InstanceGroupRoleNode,
+			Zones:   []string{"us-east1"},
+		},
+	}
+	_, err = ClusterRegions("us-central1", cluster, []*kops.InstanceGroup{invalidExternal})
+	assert.Error(t, err)
 }

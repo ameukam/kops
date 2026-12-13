@@ -245,6 +245,62 @@ func TestGCEValidateInstanceGroupSpec(t *testing.T) {
 			},
 			expectedErrors: []string{invalidTier},
 		},
+		{
+			name:        "TIER_1 allowed on c4-standard-48 without explicit nicType",
+			machineType: "c4-standard-48",
+			gceSpec:     &kops.GCEInstanceGroupSpec{TotalEgressBandwidthTier: new("TIER_1")},
+		},
+		{
+			name:        "TIER_1 allowed on c4a-standard-32 with GVNIC",
+			machineType: "c4a-standard-32",
+			gceSpec: &kops.GCEInstanceGroupSpec{
+				NicType:                  new("GVNIC"),
+				TotalEgressBandwidthTier: new("TIER_1"),
+			},
+		},
+		{
+			name:        "TIER_1 allowed on c4a bare metal with IDPF",
+			machineType: "c4a-highmem-96-metal",
+			gceSpec: &kops.GCEInstanceGroupSpec{
+				NicType:                  new("IDPF"),
+				TotalEgressBandwidthTier: new("TIER_1"),
+			},
+		},
+		{
+			name:           "TIER_1 rejected on c4-standard-32 below 48 vCPUs",
+			machineType:    "c4-standard-32",
+			gceSpec:        &kops.GCEInstanceGroupSpec{TotalEgressBandwidthTier: new("TIER_1")},
+			expectedErrors: []string{invalidTier},
+		},
+		{
+			name:           "TIER_1 rejected on c4 lssd below 288 vCPUs",
+			machineType:    "c4-standard-48-lssd",
+			gceSpec:        &kops.GCEInstanceGroupSpec{TotalEgressBandwidthTier: new("TIER_1")},
+			expectedErrors: []string{invalidTier},
+		},
+		{
+			name:        "TIER_1 allowed on c4 lssd 288 vCPUs",
+			machineType: "c4-standard-288-lssd",
+			gceSpec:     &kops.GCEInstanceGroupSpec{TotalEgressBandwidthTier: new("TIER_1")},
+		},
+		{
+			name:           "TIER_1 rejected on unsupported n4 series",
+			machineType:    "n4-standard-64",
+			gceSpec:        &kops.GCEInstanceGroupSpec{TotalEgressBandwidthTier: new("TIER_1")},
+			expectedErrors: []string{invalidTier},
+		},
+		{
+			name:           "TIER_1 rejected on unsupported c4n series",
+			machineType:    "c4n-standard-48",
+			gceSpec:        &kops.GCEInstanceGroupSpec{TotalEgressBandwidthTier: new("TIER_1")},
+			expectedErrors: []string{invalidTier},
+		},
+		{
+			name:           "TIER_1 rejected on e2",
+			machineType:    "e2-standard-32",
+			gceSpec:        &kops.GCEInstanceGroupSpec{TotalEgressBandwidthTier: new("TIER_1")},
+			expectedErrors: []string{invalidTier},
+		},
 	}
 
 	cluster := newGCECluster()

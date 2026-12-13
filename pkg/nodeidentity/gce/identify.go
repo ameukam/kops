@@ -34,6 +34,8 @@ import (
 	"k8s.io/kops/pkg/nodeidentity/clusterapi/capimanager"
 	"k8s.io/kops/pkg/nodelabels"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gce"
+	"k8s.io/kops/upup/pkg/fi/cloudup/gce/gcemetadata"
+	gcetpm "k8s.io/kops/upup/pkg/fi/cloudup/gce/tpm"
 )
 
 // MetadataKeyInstanceGroupName is the key for the metadata that specifies the instance group name
@@ -54,12 +56,15 @@ type nodeIdentifier struct {
 	// clusterName is the metadata.name of our cluster
 	clusterName string
 
+	// Use the same placement policy for node labels as for bootstrap certificates.
+	placement *gcetpm.TPMVerifierOptions
+
 	// capiManager contains our CAPI support, if CAPI support is enabled
 	capiManager *capimanager.Manager
 }
 
 // New creates and returns a nodeidentity.Identifier for Nodes running on GCE
-func New(clusterName string, capiManager *capimanager.Manager) (nodeidentity.Identifier, error) {
+func New(clusterName string, capiManager *capimanager.Manager, placement *gcetpm.TPMVerifierOptions) (nodeidentity.Identifier, error) {
 	ctx := context.Background()
 
 	computeService, err := compute.NewService(ctx)
@@ -87,6 +92,7 @@ func New(clusterName string, capiManager *capimanager.Manager) (nodeidentity.Ide
 		computeService: computeService,
 		project:        project,
 		clusterName:    clusterName,
+		placement:      placement,
 		capiManager:    capiManager,
 	}, nil
 }
@@ -149,10 +155,19 @@ func (i *nodeIdentifier) IdentifyNode(ctx context.Context, node *corev1.Node) (*
 			return nil, err
 		}
 
-		igName = gce.GetMetadataValue(instanceTemplate.Properties.Metadata, MetadataKeyInstanceGroupName)
-		if igName == "" {
-			return nil, fmt.Errorf("ig name not set on instance template %s", instanceTemplate.Name)
+		igName, err = InstanceGroupForTemplate(i.clusterName, i.placement, instance, instanceTemplate)
+		if err != nil {
+			return nil, err
 		}
+		if gce.IsExternalInstanceTemplate(instanceTemplate) {
+			// Network tags supplied by another provisioner cannot confer control-plane roles.
+			return &nodeidentity.Info{Labels: map[string]string{
+				kops.NodeLabelInstanceGroup: igName,
+				nodelabels.RoleLabelNode16:  "",
+			}}, nil
+		}
+	} else if i.placement != nil && !i.placement.IsInstanceGroupAllowed("", instance.Zone) {
+		return nil, fmt.Errorf("CAPI instance not allowed in zone %q", instance.Zone)
 	}
 
 	info := &nodeidentity.Info{}
@@ -164,6 +179,35 @@ func (i *nodeIdentifier) IdentifyNode(ctx context.Context, node *corev1.Node) (*
 	}
 	info.Labels = labels
 	return info, nil
+}
+
+// InstanceGroupForTemplate checks the original template of a verified MIG member.
+// Instance metadata can be changed independently of the template and is not authoritative.
+func InstanceGroupForTemplate(clusterName string, placement *gcetpm.TPMVerifierOptions, instance *compute.Instance, template *compute.InstanceTemplate) (string, error) {
+	metadata := template.Properties.Metadata
+	cluster := gce.GetMetadataValue(metadata, gcemetadata.MetadataKeyClusterName)
+	if cluster == "" {
+		return "", fmt.Errorf("could not determine cluster for instance %s", instance.SelfLink)
+	}
+	if cluster != clusterName {
+		return "", fmt.Errorf("clusterName does not match expected: got %q, want %q", cluster, clusterName)
+	}
+	group := gce.GetMetadataValue(metadata, MetadataKeyInstanceGroupName)
+	if group == "" {
+		return "", fmt.Errorf("ig name not set on instance template %s", template.Name)
+	}
+
+	external := false
+	if placement != nil {
+		if !placement.IsInstanceGroupAllowed(group, instance.Zone) {
+			return "", fmt.Errorf("instance group %q not allowed in zone %q", group, instance.Zone)
+		}
+		_, external = placement.ExternalWorkerGroups[group]
+	}
+	if gce.IsExternalInstanceTemplate(template) != external {
+		return "", fmt.Errorf("instance template %q does not match the manager of instance group %q", template.Name, group)
+	}
+	return group, nil
 }
 
 // nodeLabelsForTags maps an instance's network tags to the node role labels kops-controller

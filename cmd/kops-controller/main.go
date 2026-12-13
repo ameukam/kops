@@ -53,6 +53,7 @@ import (
 	nodeidentityscw "k8s.io/kops/pkg/nodeidentity/scaleway"
 	"k8s.io/kops/upup/pkg/fi/cloudup/azure"
 	"k8s.io/kops/upup/pkg/fi/cloudup/do"
+	gcetpm "k8s.io/kops/upup/pkg/fi/cloudup/gce/tpm"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gce/tpm/gcetpmverifier"
 	"k8s.io/kops/upup/pkg/fi/cloudup/hetzner"
 	linodecloudup "k8s.io/kops/upup/pkg/fi/cloudup/linode"
@@ -326,7 +327,11 @@ func addNodeController(ctx context.Context, mgr manager.Manager, opt *config.Opt
 		}
 
 	case "gce":
-		identifier, err = nodeidentitygce.New(opt.ClusterName, capiManager)
+		var placement *gcetpm.TPMVerifierOptions
+		if opt.Server != nil {
+			placement = opt.Server.Provider.GCE
+		}
+		identifier, err = nodeidentitygce.New(opt.ClusterName, capiManager, placement)
 		if err != nil {
 			return fmt.Errorf("error building node identifier: %w", err)
 		}

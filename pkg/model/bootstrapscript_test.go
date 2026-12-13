@@ -27,6 +27,7 @@ import (
 	"k8s.io/kops/pkg/apis/kops"
 	"k8s.io/kops/pkg/apis/nodeup"
 	"k8s.io/kops/pkg/assets"
+	"k8s.io/kops/pkg/collections"
 	"k8s.io/kops/pkg/model/iam"
 	"k8s.io/kops/pkg/model/resources"
 	"k8s.io/kops/pkg/testutils/golden"
@@ -364,5 +365,103 @@ func makeTestInstanceGroup(role kops.InstanceGroupRole, hookSpecRoles []kops.Ins
 				},
 			},
 		},
+	}
+}
+
+func TestKeypairNamesForInstanceGroupSplitEtcd(t *testing.T) {
+	cluster := &kops.Cluster{
+		Spec: kops.ClusterSpec{
+			EtcdClusters: []kops.EtcdClusterSpec{
+				{
+					Name: "main",
+					Members: []kops.EtcdMemberSpec{
+						{Name: "a", InstanceGroup: new("etcd-main-1")},
+						{Name: "b", InstanceGroup: new("etcd-main-2")},
+						{Name: "c", InstanceGroup: new("etcd-main-3")},
+						{Name: "d", InstanceGroup: new("etcd-main-4")},
+						{Name: "e", InstanceGroup: new("etcd-main-5")},
+					},
+				},
+				{
+					Name: "events",
+					Members: []kops.EtcdMemberSpec{
+						{Name: "a", InstanceGroup: new("etcd-aux-1")},
+						{Name: "b", InstanceGroup: new("etcd-aux-2")},
+						{Name: "c", InstanceGroup: new("etcd-aux-3")},
+					},
+				},
+				{
+					Name: "leases",
+					Members: []kops.EtcdMemberSpec{
+						{Name: "a", InstanceGroup: new("etcd-aux-1")},
+						{Name: "b", InstanceGroup: new("etcd-aux-2")},
+						{Name: "c", InstanceGroup: new("etcd-aux-3")},
+					},
+				},
+			},
+		},
+	}
+
+	grid := []struct {
+		name string
+		ig   *kops.InstanceGroup
+		want []string
+	}{
+		{
+			name: "unassigned etcd host receives no store credentials",
+			ig: &kops.InstanceGroup{
+				ObjectMeta: v1.ObjectMeta{Name: "unassigned"},
+				Spec:       kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleEtcd},
+			},
+			want: []string{"kubernetes-ca"},
+		},
+		{
+			name: "main-only etcd host gets only main CAs and shared client CA",
+			ig: &kops.InstanceGroup{
+				ObjectMeta: v1.ObjectMeta{Name: "etcd-main-1"},
+				Spec:       kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleEtcd},
+			},
+			want: []string{
+				"etcd-clients-ca",
+				"etcd-manager-ca-main",
+				"etcd-peers-ca-main",
+				"kubernetes-ca",
+			},
+		},
+		{
+			name: "events+leases etcd host gets only events and leases CAs and shared client CA",
+			ig: &kops.InstanceGroup{
+				ObjectMeta: v1.ObjectMeta{Name: "etcd-aux-1"},
+				Spec:       kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleEtcd},
+			},
+			want: []string{
+				"etcd-clients-ca",
+				"etcd-manager-ca-events",
+				"etcd-manager-ca-leases",
+				"etcd-peers-ca-events",
+				"etcd-peers-ca-leases",
+				"kubernetes-ca",
+			},
+		},
+		{
+			name: "dedicated apiserver gets shared etcd client CA without manager or peer CAs",
+			ig: &kops.InstanceGroup{
+				ObjectMeta: v1.ObjectMeta{Name: "apiserver-1"},
+				Spec:       kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleAPIServer},
+			},
+			want: []string{
+				"apiserver-aggregator-ca",
+				"etcd-clients-ca",
+				"kubernetes-ca",
+				"service-account",
+			},
+		},
+	}
+
+	for _, tc := range grid {
+		t.Run(tc.name, func(t *testing.T) {
+			got := collections.SortedList(collections.NewSet(KeypairNamesForInstanceGroup(cluster, tc.ig)...))
+			require.Equal(t, tc.want, got)
+		})
 	}
 }

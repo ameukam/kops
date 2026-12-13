@@ -23,6 +23,7 @@ import (
 	"strconv"
 
 	"k8s.io/kops/pkg/apis/kops"
+	"k8s.io/kops/pkg/apis/nodeup"
 	"k8s.io/kops/pkg/bootstrap"
 	"k8s.io/kops/pkg/bootstrap/awsbootstrap"
 	"k8s.io/kops/pkg/bootstrap/pkibootstrap"
@@ -59,7 +60,11 @@ func (b BootstrapClientBuilder) Build(c *fi.NodeupModelBuilderContext) error {
 		}
 		authenticator = a
 	case kops.CloudProviderGCE:
-		a, err := gcetpmsigner.NewTPMAuthenticator()
+		clusterName := ""
+		if b.NodeupConfig != nil {
+			clusterName = b.NodeupConfig.ClusterName
+		}
+		a, err := NewGCEBootstrapAuthenticator(b.BootConfig, clusterName)
 		if err != nil {
 			return err
 		}
@@ -129,6 +134,36 @@ func (b BootstrapClientBuilder) Build(c *fi.NodeupModelBuilderContext) error {
 
 	c.AddTask(bootstrapClientTask)
 	return nil
+}
+
+var newGCEAuthenticatorFn = gcetpmsigner.NewAuthenticator
+
+// NewGCEBootstrapAuthenticator selects the GCE bootstrap authenticator.
+// Default GCE vTPM authentication is preserved for all nodes unless bare-metal
+// bootstrap is explicitly opted in for a pure-Node BootConfig and the host runs
+// an exact supported GCE bare-metal machine type lacking vTPM.
+func NewGCEBootstrapAuthenticator(bootConfig *nodeup.BootConfig, fallbackClusterName string) (bootstrap.Authenticator, error) {
+	if bootConfig == nil || bootConfig.GCEBareMetalBootstrap == nil || !bootConfig.GCEBareMetalBootstrap.Enabled {
+		return newGCEAuthenticatorFn(nil)
+	}
+
+	if bootConfig.InstanceGroupRole != "" {
+		roles := bootConfig.InstanceGroupRole.Roles()
+		if len(roles) != 1 || !roles[0].HasNode() {
+			return nil, fmt.Errorf("GCE bare-metal bootstrap is only supported for pure Node instance groups, not role %q", bootConfig.InstanceGroupRole)
+		}
+	}
+
+	clusterName := bootConfig.ClusterName
+	if clusterName == "" {
+		clusterName = fallbackClusterName
+	}
+
+	return newGCEAuthenticatorFn(&gcetpmsigner.BareMetalAuthenticatorOptions{
+		Enabled:        true,
+		ClusterName:    clusterName,
+		PrivateKeyPath: bootConfig.GCEBareMetalBootstrap.PrivateKeyPath,
+	})
 }
 
 func (b BootstrapClientBuilder) buildBootstrapClient(authenticator bootstrap.Authenticator) (*kopscontrollerclient.Client, []string) {

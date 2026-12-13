@@ -17,12 +17,26 @@ limitations under the License.
 package gcetpmverifier
 
 import (
+	"context"
+	"crypto"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
 
 	compute "google.golang.org/api/compute/v1"
+	"google.golang.org/api/option"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/kops/pkg/apis/kops"
 	nodeidentitygce "k8s.io/kops/pkg/nodeidentity/gce"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gce/gcemetadata"
+	gcetpm "k8s.io/kops/upup/pkg/fi/cloudup/gce/tpm"
 	"k8s.io/utils/ptr"
 )
 
@@ -119,4 +133,97 @@ func defaultFakeBMComputeAPI(machineType string) *fakeBMComputeAPI {
 			},
 		},
 	}
+}
+
+func encodePublicKeyPEM(t *testing.T, pub crypto.PublicKey) string {
+	t.Helper()
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatalf("marshaling public key: %v", err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+}
+
+func buildBareMetalToken(t *testing.T, signer crypto.Signer, data gcetpm.BareMetalAuthTokenData) string {
+	t.Helper()
+	payload, err := json.Marshal(&data)
+	if err != nil {
+		t.Fatalf("marshaling token data: %v", err)
+	}
+	sig, err := gcetpm.SignBareMetalPayload(signer, payload)
+	if err != nil {
+		t.Fatalf("signing token data: %v", err)
+	}
+	tok, err := json.Marshal(&gcetpm.AuthToken{
+		Data:      payload,
+		Signature: sig,
+	})
+	if err != nil {
+		t.Fatalf("marshaling token: %v", err)
+	}
+	return gcetpm.GCEBareMetalAuthenticationTokenPrefix + base64.StdEncoding.EncodeToString(tok)
+}
+
+func defaultBMTokenData(body []byte, now time.Time) gcetpm.BareMetalAuthTokenData {
+	h := sha256.Sum256(body)
+	return gcetpm.BareMetalAuthTokenData{
+		ClusterName:  testClusterName,
+		GCPProjectID: testProject,
+		Zone:         testBMZone,
+		Instance:     testBMInstance,
+		InstanceID:   fmt.Sprintf("%d", testBMInstanceID),
+		RequestHash:  h[:],
+		Timestamp:    now.Unix(),
+		Audience:     gcetpm.AudienceBareMetalNodeAuthentication,
+	}
+}
+
+func newTestBMVerifier(t *testing.T, fake *fakeBMComputeAPI, pubPEM string, igGetter InstanceGroupGetter, now time.Time) *bareMetalVerifier {
+	t.Helper()
+	srv := httptest.NewServer(fake)
+	t.Cleanup(srv.Close)
+
+	computeClient, err := compute.NewService(context.Background(), option.WithEndpoint(srv.URL+"/"), option.WithoutAuthentication())
+	if err != nil {
+		t.Fatalf("building compute client: %v", err)
+	}
+
+	if igGetter == nil {
+		igGetter = func(ctx context.Context, name string) (*kops.InstanceGroup, error) {
+			if name != testBMIG {
+				return nil, fmt.Errorf("instance group %q not found", name)
+			}
+			return &kops.InstanceGroup{
+				ObjectMeta: metav1.ObjectMeta{Name: testBMIG},
+				Spec:       kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleNode, Manager: kops.InstanceManagerExternal, Zones: []string{testBMZone}},
+			}, nil
+		}
+	}
+
+	opt := &gcetpm.TPMVerifierOptions{
+		ProjectID:            testProject,
+		Region:               "us-central1", // Control plane is in us-central1 while external bare-metal MIG is in europe-west4-b.
+		Regions:              []string{"us-central1", "europe-west4"},
+		ExternalWorkerGroups: map[string][]string{testBMIG: {testBMZone}, "other-nodes": {testBMZone}},
+		ClusterName:          testClusterName,
+		MaxTimeSkew:          300,
+		BareMetalBootstrap: &gcetpm.BareMetalVerifierOptions{
+			Enabled: true,
+			Instances: []gcetpm.BareMetalPinnedInstance{
+				{
+					InstanceID:    fmt.Sprintf("%d", testBMInstanceID),
+					Zone:          testBMZone,
+					InstanceGroup: testBMIG,
+					PublicKey:     pubPEM,
+				},
+			},
+		},
+	}
+
+	v, err := newBareMetalVerifier(opt, computeClient, igGetter)
+	if err != nil {
+		t.Fatalf("newBareMetalVerifier failed: %v", err)
+	}
+	v.now = func() time.Time { return now }
+	return v
 }

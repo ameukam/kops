@@ -99,6 +99,24 @@ func gceIsGen3OrLaterSeries(series string) bool {
 	}
 }
 
+func gceIsNonN4DAMDSeries(series string) bool {
+	switch series {
+	case "n2d", "c2d", "t2d", "c3d", "c4d", "g4", "h4d", "z4d":
+		return true
+	default:
+		return false
+	}
+}
+
+func gceIsIneligibleNestedMemorySeries(series string) bool {
+	switch series {
+	case "m1", "m2", "m3":
+		return true
+	default:
+		return false
+	}
+}
+
 func gceTier1RequiresExplicitGVNIC(series string) bool {
 	switch series {
 	case "n2", "n2d", "c2", "c2d":
@@ -194,6 +212,22 @@ func gceValidateInstanceGroupSpec(ig *kops.InstanceGroup, fldPath *field.Path) f
 					allErrs = append(allErrs, field.Invalid(tierPath, tier, fmt.Sprintf("TIER_1 egress bandwidth tier on %q requires spec.gce.nicType=GVNIC", ig.Spec.MachineType)))
 				}
 			}
+		}
+	}
+
+	if fi.ValueOf(spec.EnableNestedVirtualization) && mt.series != "" {
+		nestedPath := fldPath.Child("enableNestedVirtualization")
+		switch {
+		case mt.isMetal:
+			allErrs = append(allErrs, field.Invalid(nestedPath, true, fmt.Sprintf("nested virtualization is not supported on bare metal machine type %q", ig.Spec.MachineType)))
+		case gce.MachineTypeArchitecture(mt.name) == architectures.ArchitectureArm64:
+			allErrs = append(allErrs, field.Invalid(nestedPath, true, fmt.Sprintf("nested virtualization is not supported on Arm machine type %q", ig.Spec.MachineType)))
+		case mt.series == "e2":
+			allErrs = append(allErrs, field.Invalid(nestedPath, true, fmt.Sprintf("nested virtualization is not supported on E2 machine type %q", ig.Spec.MachineType)))
+		case gceIsNonN4DAMDSeries(mt.series):
+			allErrs = append(allErrs, field.Invalid(nestedPath, true, fmt.Sprintf("nested virtualization is not supported on AMD machine type %q; only N4D supports nested virtualization among AMD series", ig.Spec.MachineType)))
+		case gceIsIneligibleNestedMemorySeries(mt.series):
+			allErrs = append(allErrs, field.Invalid(nestedPath, true, fmt.Sprintf("nested virtualization is not supported on memory-optimized machine type %q", ig.Spec.MachineType)))
 		}
 	}
 

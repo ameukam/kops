@@ -17,6 +17,13 @@ limitations under the License.
 package validation
 
 import (
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"strings"
 	"testing"
 
@@ -24,6 +31,159 @@ import (
 	"k8s.io/kops/pkg/apis/kops"
 	"k8s.io/utils/ptr"
 )
+
+func generateTestPublicKeyPEM(t *testing.T, pub any) string {
+	t.Helper()
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatalf("marshaling public key: %v", err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+}
+
+func TestGCEValidateClusterBareMetalBootstrap(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generating ECDSA key: %v", err)
+	}
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generating Ed25519 key: %v", err)
+	}
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generating RSA key: %v", err)
+	}
+
+	ecPubPEM := generateTestPublicKeyPEM(t, &ecKey.PublicKey)
+	edPubPEM := generateTestPublicKeyPEM(t, edPub)
+	rsaPubPEM := generateTestPublicKeyPEM(t, &rsaKey.PublicKey)
+
+	newCluster := func(bm *kops.GCEBareMetalBootstrapSpec) *kops.Cluster {
+		return &kops.Cluster{
+			ObjectMeta: metav1.ObjectMeta{Name: "gce.example.com"},
+			Spec: kops.ClusterSpec{
+				CloudProvider: kops.CloudProviderSpec{
+					GCE: &kops.GCESpec{
+						Project:            "test-project",
+						BareMetalBootstrap: bm,
+					},
+				},
+			},
+		}
+	}
+
+	tests := []struct {
+		name           string
+		bm             *kops.GCEBareMetalBootstrapSpec
+		wantErrSubstr  string
+		forbidInErrors string
+	}{
+		{
+			name: "nil bareMetalBootstrap is valid",
+			bm:   nil,
+		},
+		{
+			name: "enabled with empty instances is valid for staged rollout",
+			bm: &kops.GCEBareMetalBootstrapSpec{
+				Enabled: ptr.To(true),
+			},
+		},
+		{
+			name: "enabled with multi-region ECDSA Ed25519 and RSA pins is valid",
+			bm: &kops.GCEBareMetalBootstrapSpec{
+				Enabled:        ptr.To(true),
+				PrivateKeyPath: "/etc/kubernetes/kops/pki/machine/private.pem",
+				Instances: []kops.GCEBareMetalBootstrapInstance{
+					{
+						InstanceID:    "1000000000000000001",
+						Zone:          "us-central1-a",
+						InstanceGroup: "nodes-metal-us",
+						PublicKey:     ecPubPEM,
+					},
+					{
+						InstanceID:    "2000000000000000002",
+						Zone:          "europe-west4-b",
+						InstanceGroup: "nodes-metal-eu",
+						PublicKey:     edPubPEM,
+					},
+					{
+						InstanceID:    "3000000000000000003",
+						Zone:          "asia-northeast1-c",
+						InstanceGroup: "nodes-metal-ap",
+						PublicKey:     rsaPubPEM,
+					},
+				},
+			},
+		},
+		{
+			name: "disabled with valid pins is valid",
+			bm: &kops.GCEBareMetalBootstrapSpec{
+				Enabled: ptr.To(false),
+				Instances: []kops.GCEBareMetalBootstrapInstance{
+					{
+						InstanceID:    "1000000000000000001",
+						Zone:          "us-central1-a",
+						InstanceGroup: "nodes-metal",
+						PublicKey:     ecPubPEM,
+					},
+				},
+			},
+		},
+		{
+			name: "missing explicit enabled when instances configured",
+			bm: &kops.GCEBareMetalBootstrapSpec{
+				Instances: []kops.GCEBareMetalBootstrapInstance{
+					{
+						InstanceID:    "1000000000000000001",
+						Zone:          "us-central1-a",
+						InstanceGroup: "nodes-metal",
+						PublicKey:     ecPubPEM,
+					},
+				},
+			},
+			wantErrSubstr: "enabled must be explicitly set",
+		},
+		{
+			name: "relative privateKeyPath rejected",
+			bm: &kops.GCEBareMetalBootstrapSpec{
+				Enabled:        ptr.To(true),
+				PrivateKeyPath: "relative/private.pem",
+			},
+			wantErrSubstr: "privateKeyPath must be a clean absolute file path",
+		},
+		{
+			name: "unclean privateKeyPath rejected",
+			bm: &kops.GCEBareMetalBootstrapSpec{
+				Enabled:        ptr.To(true),
+				PrivateKeyPath: "/etc/kubernetes/../private.pem",
+			},
+			wantErrSubstr: "privateKeyPath must be a clean absolute file path",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			errs := gceValidateCluster(newCluster(tc.bm))
+			if tc.wantErrSubstr == "" {
+				if len(errs) != 0 {
+					t.Fatalf("expected no errors, got %v", errs)
+				}
+				return
+			}
+			if len(errs) == 0 {
+				t.Fatalf("expected error containing %q, got none", tc.wantErrSubstr)
+			}
+			errMsg := errs.ToAggregate().Error()
+			if !strings.Contains(errMsg, tc.wantErrSubstr) {
+				t.Fatalf("expected error containing %q, got %q", tc.wantErrSubstr, errMsg)
+			}
+			if tc.forbidInErrors != "" && strings.Contains(errMsg, tc.forbidInErrors) {
+				t.Fatalf("error output must not contain %q, got %q", tc.forbidInErrors, errMsg)
+			}
+		})
+	}
+}
 
 func TestValidateGCEBareMetalBootstrapGroups(t *testing.T) {
 	newCluster := func(igName string) *kops.Cluster {

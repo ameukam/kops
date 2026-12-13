@@ -39,6 +39,7 @@ import (
 
 	"k8s.io/kops/pkg/apis/kops"
 	"k8s.io/kops/pkg/apis/kops/util"
+	"k8s.io/kops/pkg/collections"
 	"k8s.io/kops/pkg/featureflag"
 	"k8s.io/kops/pkg/nodelabels"
 	"k8s.io/kops/upup/pkg/fi"
@@ -72,6 +73,16 @@ func ValidateInstanceGroup(g *kops.InstanceGroup, cloud fi.Cloud, strict bool) f
 	allErrs = append(allErrs, validateInstanceGroupRoles(g)...)
 	allErrs = append(allErrs, validateServices(g)...)
 	allErrs = append(allErrs, validateComponents(g)...)
+
+	if g.Spec.Manager != "" {
+		allErrs = append(allErrs, IsValidValue(field.NewPath("spec", "manager"), &g.Spec.Manager, []kops.InstanceManager{
+			kops.InstanceManagerCloudGroup,
+			kops.InstanceManagerKarpenter,
+			kops.InstanceManagerExternal,
+		})...)
+	}
+
+	allErrs = append(allErrs, validateExternalInstanceGroup(g)...)
 
 	if g.Spec.Tenancy != "" {
 		tenancy := ec2types.Tenancy(g.Spec.Tenancy)
@@ -389,7 +400,7 @@ func validateVolumeMountSpec(path *field.Path, spec kops.VolumeMountSpec) field.
 func ValidateInstanceGroupUpdate(g, old *kops.InstanceGroup) field.ErrorList {
 	allErrs := field.ErrorList{}
 
-	// Karpenter and cloud group instance groups have no migration path between them.
+	// Instance group managers have no migration path between them.
 	if instanceManager(g) != instanceManager(old) {
 		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "manager"), "cannot be changed"))
 	}
@@ -485,9 +496,65 @@ func CrossValidateInstanceGroup(g *kops.InstanceGroup, cluster *kops.Cluster, cl
 	}
 
 	allErrs = append(allErrs, validateKarpenterInstanceGroup(g, cluster)...)
+	if g.Spec.Manager == kops.InstanceManagerExternal && cluster.GetCloudProvider() != kops.CloudProviderGCE {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "manager"), "External InstanceGroups are only supported on GCE"))
+	}
 
 	if g.Spec.Containerd != nil {
 		allErrs = append(allErrs, validateContainerdConfig(cluster, g.Spec.Containerd, field.NewPath("spec", "containerd"), false)...)
+	}
+
+	return allErrs
+}
+
+func validateExternalInstanceGroup(g *kops.InstanceGroup) field.ErrorList {
+	allErrs := field.ErrorList{}
+	if g.Spec.Manager != kops.InstanceManagerExternal {
+		return allErrs
+	}
+
+	if len(g.Spec.Role.Roles()) > 0 && !g.IsRoleOnly(kops.InstanceGroupRoleNode) {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "role"), "External InstanceGroups must have only role Node"))
+	}
+	if g.Spec.GCE != nil {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "gce"), "configure the instance template in the external manager"))
+	}
+
+	if g.Spec.MinSize != nil {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "minSize"), "minSize cannot be set on External InstanceGroups"))
+	}
+	if g.Spec.MaxSize != nil {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "maxSize"), "maxSize cannot be set on External InstanceGroups"))
+	}
+	if g.Spec.Autoscale != nil {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "autoscale"), "autoscale cannot be set on External InstanceGroups"))
+	}
+	if g.Spec.AutoscalePriority != 0 {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "autoscalePriority"), "autoscalePriority cannot be set on External InstanceGroups"))
+	}
+
+	zonesPath := field.NewPath("spec", "zones")
+	if len(g.Spec.Zones) == 0 {
+		allErrs = append(allErrs, field.Required(zonesPath, "External InstanceGroups must explicitly specify at least one GCE zone"))
+		return allErrs
+	}
+
+	seenZones := collections.NewSet[string]()
+	for i, zone := range g.Spec.Zones {
+		path := zonesPath.Index(i)
+		if zone == "" {
+			allErrs = append(allErrs, field.Invalid(path, zone, "GCE zone must not be empty"))
+			continue
+		}
+		if !gce.IsValidZone(zone) {
+			allErrs = append(allErrs, field.Invalid(path, zone, "must be a valid GCE zone name (for example, us-central1-a)"))
+			continue
+		}
+		if seenZones.Has(zone) {
+			allErrs = append(allErrs, field.Duplicate(path, zone))
+			continue
+		}
+		seenZones.Insert(zone)
 	}
 
 	return allErrs

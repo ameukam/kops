@@ -327,6 +327,10 @@ func TestValidateInstanceGroupUpdate(t *testing.T) {
 		{desc: "cloud group to Karpenter", old: kops.InstanceManagerCloudGroup, new: kops.InstanceManagerKarpenter, expected: []string{"Forbidden::spec.manager"}},
 		{desc: "Karpenter to cloud group", old: kops.InstanceManagerKarpenter, new: kops.InstanceManagerCloudGroup, expected: []string{"Forbidden::spec.manager"}},
 		{desc: "Karpenter manager unset", old: kops.InstanceManagerKarpenter, new: "", expected: []string{"Forbidden::spec.manager"}},
+		{desc: "same external manager", old: kops.InstanceManagerExternal, new: kops.InstanceManagerExternal},
+		{desc: "cloud group to external", old: kops.InstanceManagerCloudGroup, new: kops.InstanceManagerExternal, expected: []string{"Forbidden::spec.manager"}},
+		{desc: "external to cloud group", old: kops.InstanceManagerExternal, new: kops.InstanceManagerCloudGroup, expected: []string{"Forbidden::spec.manager"}},
+		{desc: "external manager unset", old: kops.InstanceManagerExternal, new: "", expected: []string{"Forbidden::spec.manager"}},
 	}
 	for _, g := range grid {
 		t.Run(g.desc, func(t *testing.T) {

@@ -71,6 +71,64 @@ func TestServiceAccount(t *testing.T) {
 	}
 }
 
+func TestServiceAccountShared(t *testing.T) {
+	ctx := context.TODO()
+
+	project := "testproject-shared-sa"
+	region := "us-test1"
+	email := "external-cp@testproject-shared-sa.iam.gserviceaccount.com"
+
+	cloud := gcemock.InstallMockGCECloud(region, project)
+
+	// Missing external service account must fail direct apply rather than silently creating it.
+	missingSA := &ServiceAccount{
+		Name:      new("shared"),
+		Lifecycle: fi.LifecycleSync,
+		Email:     new(email),
+		Shared:    new(true),
+	}
+	if err := missingSA.RenderGCE(gce.NewGCEAPITarget(cloud), nil, missingSA, missingSA); err == nil {
+		t.Fatalf("expected error for missing shared service account")
+	}
+
+	// Pre-create the external service account.
+	seedSA := &ServiceAccount{
+		Name:        new("external"),
+		Lifecycle:   fi.LifecycleSync,
+		Email:       new(email),
+		Description: new("externally managed description"),
+		DisplayName: new("externally managed name"),
+	}
+	runTasks(t, ctx, cloud, map[string]fi.CloudupTask{"seed": seedSA})
+
+	// Shared task must not mutate the external account's metadata even if fields differ.
+	sharedSA := &ServiceAccount{
+		Name:        new("shared"),
+		Lifecycle:   fi.LifecycleSync,
+		Email:       new(email),
+		Description: new("different description"),
+		Shared:      new(true),
+	}
+	runTasks(t, ctx, cloud, map[string]fi.CloudupTask{"shared": sharedSA})
+
+	got, err := cloud.IAM().ServiceAccounts().Get(ctx, "projects/"+project+"/serviceAccounts/"+email)
+	if err != nil {
+		t.Fatalf("failed to fetch service account: %v", err)
+	}
+	if got.Description != "externally managed description" {
+		t.Errorf("shared service account description mutated to %q, want %q", got.Description, "externally managed description")
+	}
+
+	// TerraformLink_Member for shared accounts must include the serviceAccount: prefix once.
+	if gotMember := sharedSA.TerraformLink_Member().String; gotMember != `"serviceAccount:`+email+`"` {
+		t.Errorf("TerraformLink_Member() = %q, want %q", gotMember, `"serviceAccount:`+email+`"`)
+	}
+	prefixed := &ServiceAccount{Email: new("serviceAccount:" + email), Shared: new(true)}
+	if gotMember := prefixed.TerraformLink_Member().String; gotMember != `"serviceAccount:`+email+`"` {
+		t.Errorf("TerraformLink_Member() with prefix = %q, want %q", gotMember, `"serviceAccount:`+email+`"`)
+	}
+}
+
 // TODO: Dedup with awstasks
 var testRunTasksOptions = fi.RunTasksOptions{
 	MaxTaskDuration:         2 * time.Second,

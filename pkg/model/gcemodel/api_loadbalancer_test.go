@@ -206,6 +206,65 @@ func assertBackendServiceMIGs(t *testing.T, b *APILoadBalancerBuilder, c *fi.Clo
 	}
 }
 
+func TestSplitEtcdLoadBalancerDisjointStoresAndServiceOptOut(t *testing.T) {
+	cluster := testutils.BuildMinimalClusterGCE("disjoint-etcd.example.com", "testproject")
+	cluster.Spec.API.LoadBalancer = &kops.LoadBalancerAccessSpec{Type: kops.LoadBalancerTypeInternal}
+	cluster.Spec.Networking.Topology = &kops.TopologySpec{DNS: kops.DNSTypeNone}
+	cluster.Spec.Networking.Subnets = []kops.ClusterSubnetSpec{
+		{Name: "us-central1", Region: "us-central1", CIDR: "10.0.0.0/20", Type: kops.SubnetTypePrivate},
+	}
+
+	mainIGs := []*kops.InstanceGroup{
+		newZonalInstanceGroup("etcd-main-a", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-a"),
+		newZonalInstanceGroup("etcd-main-b", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-b"),
+		newZonalInstanceGroup("etcd-main-c", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-c"),
+	}
+	eventsIGs := []*kops.InstanceGroup{
+		newZonalInstanceGroup("etcd-events-a", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-a"),
+		newZonalInstanceGroup("etcd-events-b", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-b"),
+		newZonalInstanceGroup("etcd-events-c", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-c"),
+	}
+	leasesIGs := []*kops.InstanceGroup{
+		newZonalInstanceGroup("etcd-leases-a", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-a"),
+		newZonalInstanceGroup("etcd-leases-b", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-b"),
+		newZonalInstanceGroup("etcd-leases-c", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-c"),
+	}
+	// Opt one leases group out via spec.services to confirm existing service filtering is respected.
+	leasesIGs[2].Spec.Services = []kops.WellKnownService{}
+
+	apiserver := newZonalInstanceGroup("apiserver", kops.InstanceGroupRoleAPIServer, "us-central1", "us-central1-a")
+
+	cluster.Spec.EtcdClusters = []kops.EtcdClusterSpec{
+		{Name: "main", Members: etcdMembersForIGs(mainIGs...)},
+		{Name: "events", Members: etcdMembersForIGs(eventsIGs...)},
+		{Name: "leases", Members: etcdMembersForIGs(leasesIGs...)},
+	}
+
+	allIGs := []*kops.InstanceGroup{apiserver}
+	allIGs = append(allIGs, mainIGs...)
+	allIGs = append(allIGs, eventsIGs...)
+	allIGs = append(allIGs, leasesIGs...)
+
+	b := &APILoadBalancerBuilder{
+		GCEModelContext: &GCEModelContext{
+			KopsModelContext: &model.KopsModelContext{
+				IAMModelContext:   iam.IAMModelContext{Cluster: cluster},
+				AllInstanceGroups: allIGs,
+				InstanceGroups:    allIGs,
+			},
+		},
+		Lifecycle: fi.LifecycleSync,
+	}
+	c := &fi.CloudupModelBuilderContext{Tasks: make(map[string]fi.CloudupTask)}
+	if err := b.Build(c); err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+
+	assertBackendServiceMIGs(t, b, c, "etcd-main", "etcd-main", mainIGs)
+	assertBackendServiceMIGs(t, b, c, "etcd-events", "etcd-events", eventsIGs)
+	assertBackendServiceMIGs(t, b, c, "etcd-leases", "etcd-leases", leasesIGs[:2])
+}
+
 func TestSplitEtcdLoadBalancerRejectsMissingBackend(t *testing.T) {
 	cluster := testutils.BuildMinimalClusterGCE("unroutable.example.com", "testproject")
 	cluster.Spec.API.LoadBalancer = &kops.LoadBalancerAccessSpec{Type: kops.LoadBalancerTypeInternal}

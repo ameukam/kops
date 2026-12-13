@@ -663,19 +663,29 @@ func (_ *InstanceTemplate) RenderGCE(t *gce.GCEAPITarget, a, e, changes *Instanc
 }
 
 type terraformInstanceTemplate struct {
-	Lifecycle         *terraform.Lifecycle                     `cty:"lifecycle"`
-	NamePrefix        string                                   `cty:"name_prefix"`
-	Region            *string                                  `cty:"region"`
-	CanIPForward      bool                                     `cty:"can_ip_forward"`
-	MachineType       string                                   `cty:"machine_type"`
-	ServiceAccounts   []*terraformTemplateServiceAccount       `cty:"service_account"`
-	Scheduling        *terraformScheduling                     `cty:"scheduling"`
-	Disks             []*terraformInstanceTemplateAttachedDisk `cty:"disk"`
-	Labels            map[string]string                        `cty:"labels"`
-	NetworkInterfaces []*terraformNetworkInterface             `cty:"network_interface"`
-	Metadata          map[string]*terraformWriter.Literal      `cty:"metadata"`
-	Tags              []string                                 `cty:"tags"`
-	GuestAccelerator  []*terraformGuestAccelerator             `cty:"guest_accelerator"`
+	Lifecycle                *terraform.Lifecycle                     `cty:"lifecycle"`
+	NamePrefix               string                                   `cty:"name_prefix"`
+	Region                   *string                                  `cty:"region"`
+	AdvancedMachineFeatures  *terraformAdvancedMachineFeatures        `cty:"advanced_machine_features"`
+	CanIPForward             bool                                     `cty:"can_ip_forward"`
+	MachineType              string                                   `cty:"machine_type"`
+	ServiceAccounts          []*terraformTemplateServiceAccount       `cty:"service_account"`
+	Scheduling               *terraformScheduling                     `cty:"scheduling"`
+	Disks                    []*terraformInstanceTemplateAttachedDisk `cty:"disk"`
+	Labels                   map[string]string                        `cty:"labels"`
+	NetworkInterfaces        []*terraformNetworkInterface             `cty:"network_interface"`
+	NetworkPerformanceConfig *terraformNetworkPerformanceConfig       `cty:"network_performance_config"`
+	Metadata                 map[string]*terraformWriter.Literal      `cty:"metadata"`
+	Tags                     []string                                 `cty:"tags"`
+	GuestAccelerator         []*terraformGuestAccelerator             `cty:"guest_accelerator"`
+}
+
+type terraformAdvancedMachineFeatures struct {
+	EnableNestedVirtualization bool `cty:"enable_nested_virtualization"`
+}
+
+type terraformNetworkPerformanceConfig struct {
+	TotalEgressBandwidthTier string `cty:"total_egress_bandwidth_tier"`
 }
 
 type terraformTemplateServiceAccount struct {
@@ -741,6 +751,9 @@ func addNetworks(stackType *string, network *Network, subnet *Subnet, networkInt
 		}
 		if subnet != nil {
 			tf.Subnetwork = subnet.TerraformLink()
+		}
+		if g.NicType != "" {
+			tf.NicType = new(g.NicType)
 		}
 		for _, gac := range g.AccessConfigs {
 			tac := &terraformAccessConfig{}
@@ -857,6 +870,18 @@ func (_ *InstanceTemplate) RenderTerraform(t *terraform.TerraformTarget, a, e, c
 	}
 
 	tf.NetworkInterfaces = addNetworks(e.StackType, e.Network, e.Subnet, i.Properties.NetworkInterfaces)
+
+	if i.Properties.AdvancedMachineFeatures != nil && i.Properties.AdvancedMachineFeatures.EnableNestedVirtualization {
+		tf.AdvancedMachineFeatures = &terraformAdvancedMachineFeatures{
+			EnableNestedVirtualization: true,
+		}
+	}
+
+	if i.Properties.NetworkPerformanceConfig != nil && i.Properties.NetworkPerformanceConfig.TotalEgressBandwidthTier != "" {
+		tf.NetworkPerformanceConfig = &terraformNetworkPerformanceConfig{
+			TotalEgressBandwidthTier: i.Properties.NetworkPerformanceConfig.TotalEgressBandwidthTier,
+		}
+	}
 
 	metadata, err := addMetadata(t, name, i.Properties.Metadata)
 	if err != nil {

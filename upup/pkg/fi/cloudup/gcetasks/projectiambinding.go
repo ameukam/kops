@@ -136,21 +136,27 @@ func (_ *ProjectIAMBinding) RenderGCE(t *gce.GCEAPITarget, a, e, changes *Projec
 	return nil
 }
 
-// terraformProjectIAMBinding is the model for a terraform google_project_iam_binding rule
-type terraformProjectIAMBinding struct {
-	Project string                     `cty:"project"`
-	Role    string                     `cty:"role"`
-	Members []*terraformWriter.Literal `cty:"members"`
+// terraformProjectIAMMember is the model for a terraform google_project_iam_member rule
+type terraformProjectIAMMember struct {
+	Project string                   `cty:"project"`
+	Role    string                   `cty:"role"`
+	Member  *terraformWriter.Literal `cty:"member"`
 }
 
 func (_ *ProjectIAMBinding) RenderTerraform(t *terraform.TerraformTarget, a, e, changes *ProjectIAMBinding) error {
-	tf := &terraformProjectIAMBinding{
+	tf := &terraformProjectIAMMember{
 		Project: fi.ValueOf(e.Project),
 		Role:    fi.ValueOf(e.Role),
-		Members: []*terraformWriter.Literal{e.MemberServiceAccount.TerraformLink_Member()},
+		Member:  e.MemberServiceAccount.TerraformLink_Member(),
 	}
 
-	return t.RenderResource("google_project_iam_binding", *e.Name, tf)
+	// Forget any legacy authoritative google_project_iam_binding in state without destroying
+	// the role binding, so unrelated principals on the role are not revoked during migration.
+	if err := t.RenderRemovedResource("google_project_iam_binding", *e.Name); err != nil {
+		return err
+	}
+
+	return t.RenderResource("google_project_iam_member", *e.Name, tf)
 }
 
 func getProjectIAMPolicyRequest() *cloudresourcemanager.GetIamPolicyRequest {

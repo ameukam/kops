@@ -29,6 +29,7 @@ import (
 	"k8s.io/kops/cloudmock/gce/gcphttp"
 	"k8s.io/kops/upup/pkg/fi"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gce"
+	"k8s.io/kops/upup/pkg/fi/cloudup/terraform"
 )
 
 func TestProjectIAMBinding(t *testing.T) {
@@ -351,5 +352,46 @@ func TestProjectIAMBindingRenderGCERejectsEmptyEtag(t *testing.T) {
 	}
 	if setCalled {
 		t.Fatalf("SetIamPolicy must not be called when policy etag is empty")
+	}
+}
+
+func TestProjectIAMBindingRenderTerraform(t *testing.T) {
+	cloud := gcemock.InstallMockGCECloud("us-test1", "testproject")
+	target := terraform.NewTerraformTarget(cloud, "testproject", t.TempDir(), nil)
+
+	sa := &ServiceAccount{
+		Name:  new("control-plane"),
+		Email: new("control-plane-cluster@testproject.iam.gserviceaccount.com"),
+	}
+	binding := &ProjectIAMBinding{
+		Name:                 new("serviceaccount-control-plane"),
+		Lifecycle:            fi.LifecycleSync,
+		Project:              new("testproject"),
+		MemberServiceAccount: sa,
+		Role:                 new("roles/container.serviceAgent"),
+	}
+
+	if err := binding.RenderTerraform(target, nil, binding, binding); err != nil {
+		t.Fatalf("RenderTerraform failed: %v", err)
+	}
+	if err := target.Finish(nil); err != nil {
+		t.Fatalf("Finish failed: %v", err)
+	}
+
+	hcl := string(target.Files["kubernetes.tf"])
+	if strings.Contains(hcl, `resource "google_project_iam_binding"`) {
+		t.Errorf("kubernetes.tf must not render authoritative google_project_iam_binding:\n%s", hcl)
+	}
+	for _, want := range []string{
+		`resource "google_project_iam_member" "serviceaccount-control-plane"`,
+		`member  = format("serviceAccount:%s", google_service_account.control-plane.email)`,
+		`project = "testproject"`,
+		`role    = "roles/container.serviceAgent"`,
+		"removed {\n  from = google_project_iam_binding.serviceaccount-control-plane\n  lifecycle {\n    destroy = false\n  }\n}",
+		`required_version = ">= 1.7.0"`,
+	} {
+		if !strings.Contains(hcl, want) {
+			t.Errorf("kubernetes.tf missing %q:\n%s", want, hcl)
+		}
 	}
 }

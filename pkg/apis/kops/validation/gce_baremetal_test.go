@@ -160,6 +160,87 @@ func TestGCEValidateClusterBareMetalBootstrap(t *testing.T) {
 			},
 			wantErrSubstr: "privateKeyPath must be a clean absolute file path",
 		},
+		{
+			name: "non-numeric instanceID rejected",
+			bm: &kops.GCEBareMetalBootstrapSpec{
+				Enabled: ptr.To(true),
+				Instances: []kops.GCEBareMetalBootstrapInstance{
+					{
+						InstanceID:    "node-metal-1",
+						Zone:          "us-central1-a",
+						InstanceGroup: "nodes-metal",
+						PublicKey:     ecPubPEM,
+					},
+				},
+			},
+			wantErrSubstr: "canonical positive numeric GCE instance ID",
+		},
+		{
+			name: "leading zero instanceID rejected",
+			bm: &kops.GCEBareMetalBootstrapSpec{
+				Enabled: ptr.To(true),
+				Instances: []kops.GCEBareMetalBootstrapInstance{
+					{
+						InstanceID:    "0123456789",
+						Zone:          "us-central1-a",
+						InstanceGroup: "nodes-metal",
+						PublicKey:     ecPubPEM,
+					},
+				},
+			},
+			wantErrSubstr: "canonical positive numeric GCE instance ID",
+		},
+		{
+			name: "invalid zone rejected",
+			bm: &kops.GCEBareMetalBootstrapSpec{
+				Enabled: ptr.To(true),
+				Instances: []kops.GCEBareMetalBootstrapInstance{
+					{
+						InstanceID:    "1234567890",
+						Zone:          "projects/p/zones/us-central1-a",
+						InstanceGroup: "nodes-metal",
+						PublicKey:     ecPubPEM,
+					},
+				},
+			},
+			wantErrSubstr: "zone must be a valid GCE zone name",
+		},
+		{
+			name: "duplicate zone and instanceID rejected",
+			bm: &kops.GCEBareMetalBootstrapSpec{
+				Enabled: ptr.To(true),
+				Instances: []kops.GCEBareMetalBootstrapInstance{
+					{
+						InstanceID:    "1234567890",
+						Zone:          "us-central1-a",
+						InstanceGroup: "nodes-metal",
+						PublicKey:     ecPubPEM,
+					},
+					{
+						InstanceID:    "1234567890",
+						Zone:          "us-central1-a",
+						InstanceGroup: "nodes-metal",
+						PublicKey:     edPubPEM,
+					},
+				},
+			},
+			wantErrSubstr: "Duplicate value",
+		},
+		{
+			name: "invalid instanceGroup name rejected",
+			bm: &kops.GCEBareMetalBootstrapSpec{
+				Enabled: ptr.To(true),
+				Instances: []kops.GCEBareMetalBootstrapInstance{
+					{
+						InstanceID:    "1234567890",
+						Zone:          "us-central1-a",
+						InstanceGroup: "../control-plane",
+						PublicKey:     ecPubPEM,
+					},
+				},
+			},
+			wantErrSubstr: "instanceGroup",
+		},
 	}
 
 	for _, tc := range tests {

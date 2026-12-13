@@ -18,8 +18,10 @@ package gcetasks
 
 import (
 	"context"
+	"slices"
 	"testing"
 
+	"google.golang.org/api/cloudresourcemanager/v1"
 	gcemock "k8s.io/kops/cloudmock/gce"
 	"k8s.io/kops/upup/pkg/fi"
 )
@@ -67,5 +69,30 @@ func TestProjectIAMBinding(t *testing.T) {
 	{
 		allTasks := buildTasks()
 		checkNoChanges(t, ctx, cloud, allTasks)
+	}
+}
+
+func TestPatchCRMPolicyDuplicateUnconditionalBindings(t *testing.T) {
+	role := "roles/container.serviceAgent"
+	member := "serviceAccount:cp@testproject.iam.gserviceaccount.com"
+	other := "serviceAccount:other@testproject.iam.gserviceaccount.com"
+
+	policy := &cloudresourcemanager.Policy{
+		Version: 1,
+		Etag:    "etag-1",
+		Bindings: []*cloudresourcemanager.Binding{
+			{Role: role, Members: []string{other}},
+			{Role: role, Members: []string{member}},
+		},
+	}
+
+	if !hasUnconditionalBinding(policy, member, role) {
+		t.Fatalf("expected hasUnconditionalBinding to find member in second unconditional binding")
+	}
+	if patchCRMPolicy(policy, member, role) {
+		t.Fatalf("expected patchCRMPolicy to report no change when member exists in later unconditional binding")
+	}
+	if !slices.Equal(policy.Bindings[0].Members, []string{other}) {
+		t.Errorf("first binding was unexpectedly mutated: %v", policy.Bindings[0].Members)
 	}
 }

@@ -256,4 +256,82 @@ func TestInstanceTemplateGCEOptionsAndAliasIPRanges(t *testing.T) {
 			t.Errorf("AliasIpRanges = %+v, want %+v", gotFull.Properties.NetworkInterfaces[0].AliasIpRanges, wantAliases)
 		}
 	})
+
+	t.Run("render_gce_find_and_idempotence", func(t *testing.T) {
+		cloud := gcemock.InstallMockGCECloud("us-central1", "test-project-opts")
+		target := gce.NewGCEAPITarget(cloud)
+		ctx := &fi.CloudupContext{T: fi.CloudupSubContext{Cloud: cloud}}
+
+		tmpl := newTemplate()
+		tmpl.EnableNestedVirtualization = new(true)
+		tmpl.NicType = new("GVNIC")
+		tmpl.TotalEgressBandwidthTier = new("TIER_1")
+		tmpl.AliasIPRanges = map[string]string{"pods-range": "/24"}
+
+		if err := tmpl.RenderGCE(target, nil, tmpl, tmpl); err != nil {
+			t.Fatalf("RenderGCE error: %v", err)
+		}
+
+		expected := newTemplate()
+		expected.EnableNestedVirtualization = new(true)
+		expected.NicType = new("GVNIC")
+		expected.TotalEgressBandwidthTier = new("TIER_1")
+		expected.AliasIPRanges = map[string]string{"pods-range": "/24"}
+
+		actual, err := expected.Find(ctx)
+		if err != nil {
+			t.Fatalf("Find error: %v", err)
+		}
+		if actual == nil {
+			t.Fatal("expected Find to return matching template, got nil")
+		}
+		if !fi.ValueOf(actual.EnableNestedVirtualization) {
+			t.Errorf("actual.EnableNestedVirtualization = %v, want true", actual.EnableNestedVirtualization)
+		}
+		if fi.ValueOf(actual.NicType) != "GVNIC" {
+			t.Errorf("actual.NicType = %q, want GVNIC", fi.ValueOf(actual.NicType))
+		}
+		if fi.ValueOf(actual.TotalEgressBandwidthTier) != "TIER_1" {
+			t.Errorf("actual.TotalEgressBandwidthTier = %q, want TIER_1", fi.ValueOf(actual.TotalEgressBandwidthTier))
+		}
+		if !reflect.DeepEqual(actual.AliasIPRanges, map[string]string{"pods-range": "/24"}) {
+			t.Errorf("actual.AliasIPRanges = %+v, want map[pods-range:/24]", actual.AliasIPRanges)
+		}
+
+		changes := &InstanceTemplate{}
+		if changed := fi.BuildChanges(actual, expected, changes); changed {
+			t.Errorf("expected no changes on idempotent Find, got changes: %+v", changes)
+		}
+
+		// Changing any single field must not match the existing immutable template.
+		mutators := []struct {
+			name   string
+			mutate func(*InstanceTemplate)
+		}{
+			{name: "disable nested virt", mutate: func(it *InstanceTemplate) { it.EnableNestedVirtualization = new(false) }},
+			{name: "unset nested virt", mutate: func(it *InstanceTemplate) { it.EnableNestedVirtualization = nil }},
+			{name: "change nicType", mutate: func(it *InstanceTemplate) { it.NicType = new("IDPF") }},
+			{name: "unset nicType", mutate: func(it *InstanceTemplate) { it.NicType = nil }},
+			{name: "change bandwidth tier", mutate: func(it *InstanceTemplate) { it.TotalEgressBandwidthTier = new("DEFAULT") }},
+			{name: "unset bandwidth tier", mutate: func(it *InstanceTemplate) { it.TotalEgressBandwidthTier = nil }},
+			{name: "change alias ip range", mutate: func(it *InstanceTemplate) { it.AliasIPRanges = map[string]string{"pods-range": "/25"} }},
+			{name: "remove alias ip range", mutate: func(it *InstanceTemplate) { it.AliasIPRanges = nil }},
+		}
+		for _, m := range mutators {
+			cand := newTemplate()
+			cand.EnableNestedVirtualization = new(true)
+			cand.NicType = new("GVNIC")
+			cand.TotalEgressBandwidthTier = new("TIER_1")
+			cand.AliasIPRanges = map[string]string{"pods-range": "/24"}
+			m.mutate(cand)
+
+			found, err := cand.Find(ctx)
+			if err != nil {
+				t.Fatalf("%s: Find error: %v", m.name, err)
+			}
+			if found != nil {
+				t.Errorf("%s: expected Find to return nil for changed template", m.name)
+			}
+		}
+	})
 }

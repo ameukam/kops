@@ -498,6 +498,56 @@ spec:
                       Manager to assign to each ELB provisioned for a Service, instead of creating
                       one per ELB (AWS only).
                     type: string
+                  gceBareMetalBootstrap:
+                    description: |-
+                      GCEBareMetalBootstrap configures explicit opt-in key-based bootstrap
+                      authentication for supported GCE x86 bare-metal instances lacking vTPM.
+                    properties:
+                      enabled:
+                        description: |-
+                          Enabled explicitly opts this cluster into bare-metal bootstrap authentication
+                          for pinned GCE bare-metal instances lacking vTPM.
+                        type: boolean
+                      instances:
+                        description: |-
+                          Instances pins each authorized bare-metal VM by exact GCE numeric instance ID,
+                          zone, expected pure-Node InstanceGroup name, and PEM-encoded public key.
+                        items:
+                          description: |-
+                            GCEBareMetalBootstrapInstance pins an individual GCE bare-metal VM allowed to
+                            bootstrap with a per-machine keypair instead of a GCE vTPM.
+                          properties:
+                            instanceGroup:
+                              description: InstanceGroup is the exact name of the
+                                kOps pure-Node InstanceGroup this VM belongs to.
+                              type: string
+                            instanceID:
+                              description: InstanceID is the exact numeric GCE instance
+                                ID.
+                              type: string
+                            publicKey:
+                              description: |-
+                                PublicKey is the PEM-encoded public key corresponding to the per-machine private key
+                                provisioned on this bare-metal host.
+                              type: string
+                            zone:
+                              description: Zone is the exact GCE zone name (for example
+                                "us-central1-a").
+                              type: string
+                          required:
+                          - instanceGroup
+                          - instanceID
+                          - publicKey
+                          - zone
+                          type: object
+                        type: array
+                      privateKeyPath:
+                        description: |-
+                          PrivateKeyPath is the local filesystem path on the bare-metal host where
+                          the operator provisions the per-machine PEM-encoded private key file.
+                          Defaults to /etc/kubernetes/kops/pki/machine/private.pem when empty.
+                        type: string
+                    type: object
                   gceBinariesLocation:
                     description: GCEBinariesLocation is the location of the GCE cloud
                       provider binaries.

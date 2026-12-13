@@ -19,6 +19,7 @@ package gcemodel
 import (
 	"k8s.io/klog/v2"
 	"k8s.io/kops/pkg/apis/kops"
+	"k8s.io/kops/pkg/featureflag"
 	"k8s.io/kops/upup/pkg/fi"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gcetasks"
 )
@@ -95,6 +96,10 @@ func (b *ServiceAccountsBuilder) Build(c *fi.CloudupModelBuilderContext) error {
 }
 
 func (b *ServiceAccountsBuilder) addInstanceGroupServiceAccountPermissions(c *fi.CloudupModelBuilderContext, serviceAccount *gcetasks.ServiceAccount, role kops.InstanceGroupRole) error {
+	if featureflag.GCEExternalProjectIAM.Enabled() {
+		klog.V(2).Infof("skipping GCE project IAM binding for %s because feature flag GCEExternalProjectIAM is enabled", fi.ValueOf(serviceAccount.Email))
+		return nil
+	}
 
 	// Ideally we would use a custom role here, but the deletion of a custom role takes 7 days,
 	// which means we can't easily recycle cluster names.

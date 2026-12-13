@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 
 	"google.golang.org/api/iam/v1"
 	"k8s.io/klog/v2"
@@ -107,10 +108,11 @@ func (_ *ServiceAccount) RenderGCE(t *gce.GCEAPITarget, a, e, changes *ServiceAc
 
 	shared := fi.ValueOf(e.Shared)
 	if shared {
-		// Verify the service account was found
+		// Verify the service account was found, but never modify externally owned accounts.
 		if a == nil {
 			return fmt.Errorf("ServiceAccount with email %q not found", email)
 		}
+		return nil
 	}
 
 	accountID, projectID, err := gce.SplitServiceAccountEmail(email)
@@ -218,6 +220,9 @@ func (e *ServiceAccount) TerraformLink_Member() *terraformWriter.Literal {
 		}
 
 		klog.V(4).Infof("reusing existing ServiceAccount %q", email)
+		if !strings.HasPrefix(email, "serviceAccount:") {
+			email = "serviceAccount:" + email
+		}
 		return terraformWriter.LiteralFromStringValue(email)
 	}
 

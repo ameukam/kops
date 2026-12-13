@@ -19,6 +19,7 @@ package gcetasks
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"google.golang.org/api/cloudresourcemanager/v1"
 	"k8s.io/klog/v2"
@@ -55,8 +56,7 @@ func (e *ProjectIAMBinding) Find(c *fi.CloudupContext) (*ProjectIAMBinding, erro
 	role := fi.ValueOf(e.Role)
 
 	klog.V(2).Infof("Checking IAM for project %q", projectID)
-	options := &cloudresourcemanager.GetIamPolicyRequest{Options: &cloudresourcemanager.GetPolicyOptions{RequestedPolicyVersion: 3}}
-	policy, err := cloud.CloudResourceManager().Projects.GetIamPolicy(projectID, options).Context(ctx).Do()
+	policy, err := cloud.CloudResourceManager().Projects.GetIamPolicy(projectID, getProjectIAMPolicyRequest()).Context(ctx).Do()
 	if err != nil {
 		if gce.IsNotFound(err) {
 			return nil, nil
@@ -64,8 +64,7 @@ func (e *ProjectIAMBinding) Find(c *fi.CloudupContext) (*ProjectIAMBinding, erro
 		return nil, fmt.Errorf("error checking IAM for project %s: %w", projectID, err)
 	}
 
-	changed := patchCRMPolicy(policy, member, role)
-	if changed {
+	if !hasUnconditionalBinding(policy, member, role) {
 		return nil, nil
 	}
 
@@ -113,10 +112,13 @@ func (_ *ProjectIAMBinding) RenderGCE(t *gce.GCEAPITarget, a, e, changes *Projec
 	localMutex.Lock()
 	defer localMutex.Unlock()
 
-	request := &cloudresourcemanager.GetIamPolicyRequest{}
-	policy, err := t.Cloud.CloudResourceManager().Projects.GetIamPolicy(projectID, request).Context(ctx).Do()
+	policy, err := t.Cloud.CloudResourceManager().Projects.GetIamPolicy(projectID, getProjectIAMPolicyRequest()).Context(ctx).Do()
 	if err != nil {
 		return fmt.Errorf("error getting IAM policy for project %s: %w", projectID, err)
+	}
+	// Etag is required for optimistic concurrency control and to prevent overwriting v3 conditional policies.
+	if policy.Etag == "" {
+		return fmt.Errorf("IAM policy for project %s has no etag; refusing to update", projectID)
 	}
 
 	changed := patchCRMPolicy(policy, member, role)
@@ -134,24 +136,38 @@ func (_ *ProjectIAMBinding) RenderGCE(t *gce.GCEAPITarget, a, e, changes *Projec
 	return nil
 }
 
-// terraformProjectIAMBinding is the model for a terraform google_project_iam_binding rule
-type terraformProjectIAMBinding struct {
-	Project string                     `cty:"project"`
-	Role    string                     `cty:"role"`
-	Members []*terraformWriter.Literal `cty:"members"`
+// terraformProjectIAMMember is the model for a terraform google_project_iam_member rule
+type terraformProjectIAMMember struct {
+	Project string                   `cty:"project"`
+	Role    string                   `cty:"role"`
+	Member  *terraformWriter.Literal `cty:"member"`
 }
 
 func (_ *ProjectIAMBinding) RenderTerraform(t *terraform.TerraformTarget, a, e, changes *ProjectIAMBinding) error {
-	tf := &terraformProjectIAMBinding{
+	tf := &terraformProjectIAMMember{
 		Project: fi.ValueOf(e.Project),
 		Role:    fi.ValueOf(e.Role),
-		Members: []*terraformWriter.Literal{e.MemberServiceAccount.TerraformLink_Member()},
+		Member:  e.MemberServiceAccount.TerraformLink_Member(),
 	}
 
-	return t.RenderResource("google_project_iam_binding", *e.Name, tf)
+	// Forget any legacy authoritative google_project_iam_binding in state without destroying
+	// the role binding, so unrelated principals on the role are not revoked during migration.
+	if err := t.RenderRemovedResource("google_project_iam_binding", *e.Name); err != nil {
+		return err
+	}
+
+	return t.RenderResource("google_project_iam_member", *e.Name, tf)
 }
 
-func patchCRMPolicy(policy *cloudresourcemanager.Policy, wantMember string, wantRole string) bool {
+func getProjectIAMPolicyRequest() *cloudresourcemanager.GetIamPolicyRequest {
+	return &cloudresourcemanager.GetIamPolicyRequest{
+		Options: &cloudresourcemanager.GetPolicyOptions{
+			RequestedPolicyVersion: 3,
+		},
+	}
+}
+
+func hasUnconditionalBinding(policy *cloudresourcemanager.Policy, wantMember string, wantRole string) bool {
 	for _, binding := range policy.Bindings {
 		if binding.Condition != nil {
 			continue
@@ -159,25 +175,49 @@ func patchCRMPolicy(policy *cloudresourcemanager.Policy, wantMember string, want
 		if binding.Role != wantRole {
 			continue
 		}
-		exists := false
-		for _, member := range binding.Members {
-			if member == wantMember {
-				exists = true
-			}
-		}
-		if exists {
-			return false
-		}
-
-		if !exists {
-			binding.Members = append(binding.Members, wantMember)
+		if slices.Contains(binding.Members, wantMember) {
 			return true
 		}
 	}
+	return false
+}
 
-	policy.Bindings = append(policy.Bindings, &cloudresourcemanager.Binding{
-		Members: []string{wantMember},
-		Role:    wantRole,
-	})
+func policyHasConditions(policy *cloudresourcemanager.Policy) bool {
+	for _, binding := range policy.Bindings {
+		if binding.Condition != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func patchCRMPolicy(policy *cloudresourcemanager.Policy, wantMember string, wantRole string) bool {
+	if hasUnconditionalBinding(policy, wantMember, wantRole) {
+		return false
+	}
+
+	var targetBinding *cloudresourcemanager.Binding
+	for _, binding := range policy.Bindings {
+		if binding.Condition != nil {
+			continue
+		}
+		if binding.Role == wantRole {
+			targetBinding = binding
+			break
+		}
+	}
+
+	if targetBinding != nil {
+		targetBinding.Members = append(targetBinding.Members, wantMember)
+	} else {
+		policy.Bindings = append(policy.Bindings, &cloudresourcemanager.Binding{
+			Members: []string{wantMember},
+			Role:    wantRole,
+		})
+	}
+
+	if policyHasConditions(policy) && policy.Version < 3 {
+		policy.Version = 3
+	}
 	return true
 }

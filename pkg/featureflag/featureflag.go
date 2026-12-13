@@ -57,6 +57,10 @@ var (
 	ExperimentalClusterDNS = new("ExperimentalClusterDNS", Bool(false))
 	// GoogleCloudBucketACL means the ACL will be set on a bucket when using GCS
 	GoogleCloudBucketACL = new("GoogleCloudBucketAcl", Bool(false))
+	// GCEExternalProjectIAM skips kOps-managed GCE project-level IAM bindings
+	// (such as granting roles/container.serviceAgent to the control-plane service account)
+	// so project IAM can be managed externally with least-privilege roles.
+	GCEExternalProjectIAM = new("GCEExternalProjectIAM", Bool(false))
 	// Spotinst toggles the use of Spotinst integration.
 	Spotinst = new("Spotinst", Bool(false))
 	// SpotinstOcean toggles the use of Spotinst Ocean instance group implementation.

@@ -18,12 +18,17 @@ package gcetasks
 
 import (
 	"context"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"google.golang.org/api/cloudresourcemanager/v1"
+	"google.golang.org/api/option"
 	gcemock "k8s.io/kops/cloudmock/gce"
+	"k8s.io/kops/cloudmock/gce/gcphttp"
 	"k8s.io/kops/upup/pkg/fi"
+	"k8s.io/kops/upup/pkg/fi/cloudup/gce"
 )
 
 func TestProjectIAMBinding(t *testing.T) {
@@ -94,5 +99,57 @@ func TestPatchCRMPolicyDuplicateUnconditionalBindings(t *testing.T) {
 	}
 	if !slices.Equal(policy.Bindings[0].Members, []string{other}) {
 		t.Errorf("first binding was unexpectedly mutated: %v", policy.Bindings[0].Members)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+type customCRMGCECloud struct {
+	gce.GCECloud
+	crm *cloudresourcemanager.Service
+}
+
+func (c *customCRMGCECloud) CloudResourceManager() *cloudresourcemanager.Service {
+	return c.crm
+}
+
+func TestProjectIAMBindingRenderGCERejectsEmptyEtag(t *testing.T) {
+	ctx := context.Background()
+	setCalled := false
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, ":setIamPolicy") {
+			setCalled = true
+		}
+		return gcphttp.OKResponse(&cloudresourcemanager.Policy{
+			Version: 3,
+			Etag:    "",
+		})
+	})
+	crm, err := cloudresourcemanager.NewService(ctx, option.WithHTTPClient(&http.Client{Transport: transport}))
+	if err != nil {
+		t.Fatalf("failed to create crm service: %v", err)
+	}
+
+	baseCloud := gcemock.InstallMockGCECloud("us-test1", "testproject-empty-etag")
+	cloud := &customCRMGCECloud{GCECloud: baseCloud, crm: crm}
+	target := gce.NewGCEAPITarget(cloud)
+
+	binding := &ProjectIAMBinding{
+		Name:                 new("serviceaccount-control-plane"),
+		Lifecycle:            fi.LifecycleSync,
+		Project:              new("testproject-empty-etag"),
+		MemberServiceAccount: &ServiceAccount{Email: new("cp@testproject-empty-etag.iam.gserviceaccount.com")},
+		Role:                 new("roles/container.serviceAgent"),
+	}
+
+	if err := binding.RenderGCE(target, nil, binding, binding); err == nil {
+		t.Fatalf("expected RenderGCE to fail when policy etag is empty")
+	}
+	if setCalled {
+		t.Fatalf("SetIamPolicy must not be called when policy etag is empty")
 	}
 }

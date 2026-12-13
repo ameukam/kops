@@ -26,6 +26,10 @@ import (
 // MetadataKeyClusterName is the key used for the metadata that specifies the cluster name.
 const MetadataKeyClusterName = "cluster-name"
 
+// MetadataKeyInstanceGroupManager records the owner on the immutable template.
+// Discovery must distinguish external workers even after their InstanceGroup is deleted.
+const MetadataKeyInstanceGroupManager = "kops-k8s-io-instance-group-manager"
+
 // MetadataMatchesClusterName checks if the metadata has the specified cluster-name included.
 func MetadataMatchesClusterName(findClusterName string, metadata *compute.Metadata) bool {
 	if metadata == nil {

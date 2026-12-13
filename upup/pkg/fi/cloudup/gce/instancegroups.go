@@ -299,6 +299,9 @@ func matchInstanceGroup(mig *compute.InstanceGroupManager, c *kops.Cluster, inst
 	migName := LastComponent(mig.Name)
 	var matches []*kops.InstanceGroup
 	for _, ig := range instancegroups {
+		if ig.Spec.Manager == kops.InstanceManagerExternal {
+			continue
+		}
 		name := NameForInstanceGroupManager(c.ObjectMeta.Name, ig.ObjectMeta.Name, LastComponent(mig.Zone))
 		if name == migName {
 			matches = append(matches, ig)

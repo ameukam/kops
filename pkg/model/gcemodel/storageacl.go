@@ -133,6 +133,9 @@ func (b *StorageAclBuilder) Build(c *fi.CloudupModelBuilderContext) error {
 	}
 	serviceAccountRoles := make(map[string]serviceAccountRole)
 	for _, ig := range b.InstanceGroups {
+		if ig.Spec.Manager == kops.InstanceManagerExternal {
+			continue
+		}
 		serviceAccount := b.LinkToServiceAccount(ig)
 		// The IAM subject can only represent a single role; PrimaryRole is also what
 		// LinkToServiceAccount uses to choose the service account.

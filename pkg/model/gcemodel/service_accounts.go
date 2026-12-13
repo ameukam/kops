@@ -47,6 +47,9 @@ func (b *ServiceAccountsBuilder) Build(c *fi.CloudupModelBuilderContext) error {
 
 	doneEmails := make(map[string]bool)
 	for _, ig := range b.InstanceGroups {
+		if ig.Spec.Manager == kops.InstanceManagerExternal {
+			continue
+		}
 		link := b.LinkToServiceAccount(ig)
 		if fi.ValueOf(link.Shared) {
 			c.EnsureTask(link)

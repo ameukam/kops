@@ -250,6 +250,34 @@ func TestGetGroupInstanceStatusesNonMIG(t *testing.T) {
 	}
 }
 
+func TestFindInstanceTemplatesExcludesExternalWorkers(t *testing.T) {
+	cloud := newTestCloud(t)
+	cluster := "testcluster.example.com"
+	for _, name := range []string{"managed", "external"} {
+		metadata := &compute.Metadata{Items: []*compute.MetadataItems{
+			{Key: gcemetadata.MetadataKeyClusterName, Value: &cluster},
+		}}
+		if name == "external" {
+			metadata.Items = append(metadata.Items, &compute.MetadataItems{
+				Key: gcemetadata.MetadataKeyInstanceGroupManager, Value: new(string(kops.InstanceManagerExternal)),
+			})
+		}
+		if _, err := cloud.Compute().InstanceTemplates().Insert(testProject, &compute.InstanceTemplate{
+			Name: name, Properties: &compute.InstanceProperties{Metadata: metadata},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	templates, err := gceup.FindInstanceTemplates(cloud, cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(templates) != 1 || templates[0].Name != "managed" {
+		t.Fatalf("expected only the managed template for rolling updates and deletion, got %v", templates)
+	}
+}
+
 func TestGetCloudGroups(t *testing.T) {
 	cloud := newTestCloud(t)
 	clusterName := "testcluster.example.com"

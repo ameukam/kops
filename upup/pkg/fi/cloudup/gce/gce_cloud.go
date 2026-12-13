@@ -394,8 +394,12 @@ func (c *gceCloudImplementation) GetApiIngressStatus(cluster *kops.Cluster) ([]f
 	return ingresses, nil
 }
 
-// FindInstanceTemplates finds all instance templates that are associated with the current cluster
-// It matches them by looking for instance metadata with key='cluster-name' and value of our cluster name
+// IsExternalInstanceTemplate reports whether another provisioner owns this template and its MIGs.
+func IsExternalInstanceTemplate(t *compute.InstanceTemplate) bool {
+	return GetMetadataValue(t.Properties.Metadata, gcemetadata.MetadataKeyInstanceGroupManager) == string(kops.InstanceManagerExternal)
+}
+
+// FindInstanceTemplates finds templates owned by kOps for rolling updates and deletion.
 func FindInstanceTemplates(c GCECloud, clusterName string) ([]*compute.InstanceTemplate, error) {
 	findClusterName := strings.TrimSpace(clusterName)
 
@@ -406,7 +410,7 @@ func FindInstanceTemplates(c GCECloud, clusterName string) ([]*compute.InstanceT
 
 	var matches []*compute.InstanceTemplate
 	for _, t := range ts {
-		if !gcemetadata.MetadataMatchesClusterName(findClusterName, t.Properties.Metadata) {
+		if !gcemetadata.MetadataMatchesClusterName(findClusterName, t.Properties.Metadata) || IsExternalInstanceTemplate(t) {
 			continue
 		}
 

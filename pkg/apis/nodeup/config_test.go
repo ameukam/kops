@@ -160,6 +160,49 @@ func TestNewConfigGCEBareMetalBootstrap(t *testing.T) {
 			wantConfigured: true,
 			wantPath:       "/etc/kubernetes/kops/pki/machine/custom.pem",
 		},
+		{
+			name: "enabled does not propagate to ControlPlane IG",
+			bm:   &kops.GCEBareMetalBootstrapSpec{Enabled: &enabled},
+			ig: &kops.InstanceGroup{
+				Spec: kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleControlPlane},
+			},
+			wantConfigured: false,
+		},
+		{
+			name: "enabled does not propagate to APIServer IG",
+			bm:   &kops.GCEBareMetalBootstrapSpec{Enabled: &enabled},
+			ig: &kops.InstanceGroup{
+				Spec: kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleAPIServer},
+			},
+			wantConfigured: false,
+		},
+		{
+			name: "enabled does not propagate to composite Node+ControlPlane IG",
+			bm:   &kops.GCEBareMetalBootstrapSpec{Enabled: &enabled},
+			ig: &kops.InstanceGroup{
+				Spec: kops.InstanceGroupSpec{Role: kops.InstanceGroupRole("Node,ControlPlane")},
+			},
+			wantConfigured: false,
+		},
+		{
+			name: "enabled does not propagate to Bastion IG",
+			bm:   &kops.GCEBareMetalBootstrapSpec{Enabled: &enabled},
+			ig: &kops.InstanceGroup{
+				Spec: kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleBastion},
+			},
+			wantConfigured: false,
+		},
+		{
+			name: "enabled does not propagate to IG with control-plane components",
+			bm:   &kops.GCEBareMetalBootstrapSpec{Enabled: &enabled},
+			ig: &kops.InstanceGroup{
+				Spec: kops.InstanceGroupSpec{
+					Role:       kops.InstanceGroupRoleNode,
+					Components: []kops.ClusterComponent{kops.ClusterComponentKopsController},
+				},
+			},
+			wantConfigured: false,
+		},
 	}
 
 	for _, tc := range tests {

@@ -321,4 +321,51 @@ func TestBuildConfigSplitEtcd(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("dedicated apiserver and local-only apiserver get per-store EtcdClusterIPs", func(t *testing.T) {
+		for _, ig := range []*kops.InstanceGroup{apiIG, schedulerIG} {
+			_, bootCfg, err := builder.BuildConfig(ig, splitAddrs, keysetsForIG(ig))
+			if err != nil {
+				t.Fatalf("BuildConfig(%s) failed: %v", ig.Name, err)
+			}
+			want := map[string][]string{
+				"main":   {"10.0.0.11"},
+				"events": {"10.0.0.12"},
+				"leases": {"10.0.0.13"},
+			}
+			if !reflect.DeepEqual(bootCfg.EtcdClusterIPs, want) {
+				t.Errorf("%s EtcdClusterIPs = %v, want %v", ig.Name, bootCfg.EtcdClusterIPs, want)
+			}
+			if len(bootCfg.EtcdIPs) != 0 {
+				t.Errorf("%s EtcdIPs = %v, want empty when EtcdClusterIPs is populated", ig.Name, bootCfg.EtcdIPs)
+			}
+		}
+	})
+
+	t.Run("unified etcd address keeps legacy BootConfig.EtcdIPs only", func(t *testing.T) {
+		unifiedAddrs := model.WellKnownAddresses{
+			wellknownservices.KubeAPIServer: {"10.0.0.10"},
+			wellknownservices.EtcdMain:      {"10.0.0.11"},
+		}
+		_, bootCfg, err := builder.BuildConfig(apiIG, unifiedAddrs, keysetsForIG(apiIG))
+		if err != nil {
+			t.Fatalf("BuildConfig failed: %v", err)
+		}
+		if !reflect.DeepEqual(bootCfg.EtcdIPs, []string{"10.0.0.11"}) {
+			t.Errorf("EtcdIPs = %v, want [10.0.0.11]", bootCfg.EtcdIPs)
+		}
+		if len(bootCfg.EtcdClusterIPs) != 0 {
+			t.Errorf("EtcdClusterIPs = %v, want empty for unified etcd LB", bootCfg.EtcdClusterIPs)
+		}
+	})
+
+	t.Run("multiple IPs for a split store returns error", func(t *testing.T) {
+		badAddrs := model.WellKnownAddresses{
+			wellknownservices.EtcdMain:   {"10.0.0.11"},
+			wellknownservices.EtcdEvents: {"10.0.0.12", "10.0.0.22"},
+		}
+		if _, _, err := builder.BuildConfig(apiIG, badAddrs, keysetsForIG(apiIG)); err == nil {
+			t.Fatalf("expected error for multiple EtcdEvents IPs, got nil")
+		}
+	})
 }

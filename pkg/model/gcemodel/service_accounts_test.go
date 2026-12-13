@@ -73,6 +73,47 @@ func TestServiceAccountsSharedControlPlaneRole(t *testing.T) {
 	}
 }
 
+func TestServiceAccountsExplicitServiceAccount(t *testing.T) {
+	cluster := testutils.BuildMinimalClusterGCE("minimal-gce.example.com", "testproject")
+	cluster.Spec.CloudProvider.GCE.ServiceAccount = "custom-cp@testproject.iam.gserviceaccount.com"
+	instanceGroups := []*kops.InstanceGroup{
+		newInstanceGroup("control-plane", kops.InstanceGroupRoleControlPlane),
+		newInstanceGroup("nodes", kops.InstanceGroupRoleNode),
+	}
+
+	b := &ServiceAccountsBuilder{
+		GCEModelContext: &GCEModelContext{
+			ProjectID: "testproject",
+			KopsModelContext: &model.KopsModelContext{
+				IAMModelContext:   iam.IAMModelContext{Cluster: cluster},
+				AllInstanceGroups: instanceGroups,
+				InstanceGroups:    instanceGroups,
+			},
+		},
+		Lifecycle: fi.LifecycleSync,
+	}
+	c := &fi.CloudupModelBuilderContext{Tasks: make(map[string]fi.CloudupTask)}
+	if err := b.Build(c); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	sa, ok := c.Tasks["ServiceAccount/shared"].(*gcetasks.ServiceAccount)
+	if !ok {
+		t.Fatalf("expected ServiceAccount/shared task; got tasks: %v", keys(c.Tasks))
+	}
+	if !fi.ValueOf(sa.Shared) {
+		t.Errorf("expected ServiceAccount/shared to be marked Shared=true")
+	}
+	if got := fi.ValueOf(sa.Email); got != cluster.Spec.CloudProvider.GCE.ServiceAccount {
+		t.Errorf("ServiceAccount/shared email = %q, want %q", got, cluster.Spec.CloudProvider.GCE.ServiceAccount)
+	}
+	for k, task := range c.Tasks {
+		if _, isBinding := task.(*gcetasks.ProjectIAMBinding); isBinding {
+			t.Errorf("unexpected ProjectIAMBinding task %q when explicit serviceAccount is configured", k)
+		}
+	}
+}
+
 func keys(tasks map[string]fi.CloudupTask) []string {
 	var out []string
 	for k := range tasks {

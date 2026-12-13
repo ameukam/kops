@@ -1008,7 +1008,9 @@ spec:
                 description: MachineType is the instance class
                 type: string
               manager:
-                description: Manager determines what is managing the node lifecycle
+                description: |-
+                  Manager determines what is managing the node lifecycle.
+                  Valid values are CloudGroup (default), Karpenter (AWS only), and External (GCE Node InstanceGroups managed outside kOps).
                 type: string
               maxInstanceLifetime:
                 description: |-
@@ -1365,8 +1367,9 @@ spec:
                 type: object
               zones:
                 description: |-
-                  Zones is the names of the Zones where machines in this instance group should be placed
-                  This is needed for regional subnets (e.g. GCE), to restrict placement to particular zones
+                  Zones is the names of the Zones where machines in this instance group should be placed.
+                  This is needed for regional subnets (e.g. GCE), to restrict placement to particular zones,
+                  and for GCE External InstanceGroups to declare the allowed zones for externally managed workers.
                 items:
                   type: string
                 type: array

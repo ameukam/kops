@@ -17,9 +17,12 @@ limitations under the License.
 package gcetasks
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -400,11 +403,11 @@ func (e *InstanceTemplate) mapToGCE(project string, region string) (*compute.Ins
 		}
 		ni.Subnetwork = e.Subnet.URL(networkProject, subnetRegion)
 	}
-	if e.AliasIPRanges != nil {
-		for k, v := range e.AliasIPRanges {
+	if len(e.AliasIPRanges) > 0 {
+		for _, k := range slices.Sorted(maps.Keys(e.AliasIPRanges)) {
 			ni.AliasIpRanges = append(ni.AliasIpRanges, &compute.AliasIpRange{
 				SubnetworkRangeName: k,
-				IpCidrRange:         v,
+				IpCidrRange:         e.AliasIPRanges[k],
 			})
 		}
 	}
@@ -490,13 +493,39 @@ func matches(l, r *compute.InstanceTemplate) bool {
 		c := *v
 		if c.Metadata != nil {
 			cm := *c.Metadata
+			cm.Fingerprint = ""
+			cm.Items = append([]*compute.MetadataItems(nil), cm.Items...)
+			sort.Sort(ByKey(cm.Items))
 			c.Metadata = &cm
-			c.Metadata.Fingerprint = ""
-			sort.Sort(ByKey(c.Metadata.Items))
 		}
-		// Ignore output fields
-		for _, ni := range c.NetworkInterfaces {
-			ni.Name = ""
+		if len(c.NetworkInterfaces) > 0 {
+			nis := make([]*compute.NetworkInterface, len(c.NetworkInterfaces))
+			for idx, ni := range c.NetworkInterfaces {
+				niCopy := *ni
+				// Ignore output fields
+				niCopy.Name = ""
+				if niCopy.NicType == "UNSPECIFIED_NIC_TYPE" {
+					niCopy.NicType = ""
+				}
+				if len(niCopy.AliasIpRanges) == 0 {
+					niCopy.AliasIpRanges = nil
+				} else {
+					ranges := make([]*compute.AliasIpRange, len(niCopy.AliasIpRanges))
+					for j, r := range niCopy.AliasIpRanges {
+						rCopy := *r
+						ranges[j] = &rCopy
+					}
+					slices.SortFunc(ranges, func(a, b *compute.AliasIpRange) int {
+						if d := cmp.Compare(a.SubnetworkRangeName, b.SubnetworkRangeName); d != 0 {
+							return d
+						}
+						return cmp.Compare(a.IpCidrRange, b.IpCidrRange)
+					})
+					niCopy.AliasIpRanges = ranges
+				}
+				nis[idx] = &niCopy
+			}
+			c.NetworkInterfaces = nis
 		}
 		return &c
 	}
@@ -610,10 +639,17 @@ type terraformInstanceTemplateAttachedDisk struct {
 }
 
 type terraformNetworkInterface struct {
-	Network      *terraformWriter.Literal `cty:"network"`
-	Subnetwork   *terraformWriter.Literal `cty:"subnetwork"`
-	AccessConfig []*terraformAccessConfig `cty:"access_config"`
-	StackType    *string                  `cty:"stack_type"`
+	Network       *terraformWriter.Literal `cty:"network"`
+	Subnetwork    *terraformWriter.Literal `cty:"subnetwork"`
+	AccessConfig  []*terraformAccessConfig `cty:"access_config"`
+	AliasIPRanges []*terraformAliasIPRange `cty:"alias_ip_range"`
+	NicType       *string                  `cty:"nic_type"`
+	StackType     *string                  `cty:"stack_type"`
+}
+
+type terraformAliasIPRange struct {
+	IPCIDRRange         string  `cty:"ip_cidr_range"`
+	SubnetworkRangeName *string `cty:"subnetwork_range_name"`
 }
 
 type terraformAccessConfig struct {
@@ -644,6 +680,15 @@ func addNetworks(stackType *string, network *Network, subnet *Subnet, networkInt
 			}
 
 			tf.AccessConfig = append(tf.AccessConfig, tac)
+		}
+		for _, r := range g.AliasIpRanges {
+			tair := &terraformAliasIPRange{
+				IPCIDRRange: r.IpCidrRange,
+			}
+			if r.SubnetworkRangeName != "" {
+				tair.SubnetworkRangeName = new(r.SubnetworkRangeName)
+			}
+			tf.AliasIPRanges = append(tf.AliasIPRanges, tair)
 		}
 
 		ni = append(ni, tf)

@@ -128,6 +128,16 @@ func (b *AutoscalingGroupModelBuilder) buildInstanceTemplate(c *fi.CloudupModelB
 			t.BootDiskThroughput = new(int64(volumeThroughput))
 		}
 
+		if ig.Spec.GCE != nil {
+			t.EnableNestedVirtualization = ig.Spec.GCE.EnableNestedVirtualization
+			if fi.ValueOf(ig.Spec.GCE.NicType) != "" {
+				t.NicType = ig.Spec.GCE.NicType
+			}
+			if fi.ValueOf(ig.Spec.GCE.TotalEgressBandwidthTier) != "" {
+				t.TotalEgressBandwidthTier = ig.Spec.GCE.TotalEgressBandwidthTier
+			}
+		}
+
 		if startupScript != nil {
 			if gce.UseStartupScript(b.Cluster.Spec.CloudProvider.GCE, ig) {
 				t.Metadata["startup-script"] = startupScript

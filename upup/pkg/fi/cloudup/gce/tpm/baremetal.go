@@ -63,6 +63,32 @@ var SupportedBareMetalMachineTypes = []string{
 	MachineTypeC4Standard288Metal,
 }
 
+// BareMetalVerifierOptions configures explicit opt-in key-based bootstrap
+// verification for pinned GCE x86 bare-metal instances lacking vTPM.
+type BareMetalVerifierOptions struct {
+	// Enabled activates bare-metal key-based bootstrap verification.
+	Enabled bool `json:"enabled,omitempty"`
+
+	// Instances pins each authorized bare-metal VM by exact numeric GCE
+	// instance ID, zone, expected pure-Node InstanceGroup, and PEM public key.
+	Instances []BareMetalPinnedInstance `json:"instances,omitempty"`
+}
+
+// BareMetalPinnedInstance pins a single GCE bare-metal VM for bootstrap authentication.
+type BareMetalPinnedInstance struct {
+	// InstanceID is the exact numeric GCE instance ID.
+	InstanceID string `json:"instanceID"`
+
+	// Zone is the exact GCE zone name.
+	Zone string `json:"zone"`
+
+	// InstanceGroup is the exact name of the kOps pure-Node InstanceGroup.
+	InstanceGroup string `json:"instanceGroup"`
+
+	// PublicKey is the PEM-encoded public key pinned for this instance.
+	PublicKey string `json:"publicKey"`
+}
+
 // BareMetalAuthTokenData is the signed payload for GCE bare-metal node bootstrap authentication.
 type BareMetalAuthTokenData struct {
 	// ClusterName is the kOps cluster name this bootstrap request targets.

@@ -588,23 +588,22 @@ func (b *KubeAPIServerBuilder) allAuthTokens() (map[string]string, error) {
 
 // buildPod is responsible for generating the kube-apiserver pod and thus manifest file
 func (b *KubeAPIServerBuilder) buildPod(ctx context.Context, kubeAPIServer *kops.KubeAPIServerConfig) (*v1.Pod, error) {
-	// we need to replace 127.0.0.1 for etcd urls with the dns names in case etcd is not
-	// running on this instance
-	if !b.HostsEtcd {
-		clusterName := b.NodeupConfig.ClusterName
+	// Replace 127.0.0.1 with the cluster's etcd DNS name for each store not hosted locally.
+	clusterName := b.NodeupConfig.ClusterName
+	if !b.hostsEtcdCluster("main") {
 		mainEtcdDNSName := "main.etcd.internal." + clusterName
-		eventsEtcdDNSName := "events.etcd.internal." + clusterName
-		leasesEtcdDNSName := "leases.etcd.internal." + clusterName
 		for i := range kubeAPIServer.EtcdServers {
 			kubeAPIServer.EtcdServers[i] = strings.ReplaceAll(kubeAPIServer.EtcdServers[i], "127.0.0.1", mainEtcdDNSName)
 		}
-		for i := range kubeAPIServer.EtcdServersOverrides {
-			if strings.HasPrefix(kubeAPIServer.EtcdServersOverrides[i], "/events") {
-				kubeAPIServer.EtcdServersOverrides[i] = strings.ReplaceAll(kubeAPIServer.EtcdServersOverrides[i], "127.0.0.1", eventsEtcdDNSName)
-			}
-			if strings.HasPrefix(kubeAPIServer.EtcdServersOverrides[i], "coordination.k8s.io/leases") {
-				kubeAPIServer.EtcdServersOverrides[i] = strings.ReplaceAll(kubeAPIServer.EtcdServersOverrides[i], "127.0.0.1", leasesEtcdDNSName)
-			}
+	}
+	eventsEtcdDNSName := "events.etcd.internal." + clusterName
+	leasesEtcdDNSName := "leases.etcd.internal." + clusterName
+	for i := range kubeAPIServer.EtcdServersOverrides {
+		if !b.hostsEtcdCluster("events") && strings.HasPrefix(kubeAPIServer.EtcdServersOverrides[i], "/events") {
+			kubeAPIServer.EtcdServersOverrides[i] = strings.ReplaceAll(kubeAPIServer.EtcdServersOverrides[i], "127.0.0.1", eventsEtcdDNSName)
+		}
+		if !b.hostsEtcdCluster("leases") && strings.HasPrefix(kubeAPIServer.EtcdServersOverrides[i], "coordination.k8s.io/leases") {
+			kubeAPIServer.EtcdServersOverrides[i] = strings.ReplaceAll(kubeAPIServer.EtcdServersOverrides[i], "127.0.0.1", leasesEtcdDNSName)
 		}
 	}
 

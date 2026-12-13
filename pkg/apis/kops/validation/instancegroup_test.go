@@ -25,8 +25,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	gcemock "k8s.io/kops/cloudmock/gce"
 	"k8s.io/kops/pkg/apis/kops"
 	"k8s.io/kops/pkg/featureflag"
+	"k8s.io/kops/upup/pkg/fi"
 )
 
 func s(v string) *string {
@@ -327,6 +329,10 @@ func TestValidateInstanceGroupUpdate(t *testing.T) {
 		{desc: "cloud group to Karpenter", old: kops.InstanceManagerCloudGroup, new: kops.InstanceManagerKarpenter, expected: []string{"Forbidden::spec.manager"}},
 		{desc: "Karpenter to cloud group", old: kops.InstanceManagerKarpenter, new: kops.InstanceManagerCloudGroup, expected: []string{"Forbidden::spec.manager"}},
 		{desc: "Karpenter manager unset", old: kops.InstanceManagerKarpenter, new: "", expected: []string{"Forbidden::spec.manager"}},
+		{desc: "same external manager", old: kops.InstanceManagerExternal, new: kops.InstanceManagerExternal},
+		{desc: "cloud group to external", old: kops.InstanceManagerCloudGroup, new: kops.InstanceManagerExternal, expected: []string{"Forbidden::spec.manager"}},
+		{desc: "external to cloud group", old: kops.InstanceManagerExternal, new: kops.InstanceManagerCloudGroup, expected: []string{"Forbidden::spec.manager"}},
+		{desc: "external manager unset", old: kops.InstanceManagerExternal, new: "", expected: []string{"Forbidden::spec.manager"}},
 	}
 	for _, g := range grid {
 		t.Run(g.desc, func(t *testing.T) {
@@ -2309,6 +2315,224 @@ func TestValidateComponents(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCrossValidateExternalInstanceGroup(t *testing.T) {
+	gceCluster := &kops.Cluster{
+		Spec: kops.ClusterSpec{
+			CloudProvider: kops.CloudProviderSpec{
+				GCE: &kops.GCESpec{},
+			},
+			Networking: kops.NetworkingSpec{
+				Subnets: []kops.ClusterSubnetSpec{
+					{Name: "us-central1", Region: "us-central1"},
+				},
+			},
+		},
+	}
+	awsCluster := &kops.Cluster{
+		Spec: kops.ClusterSpec{
+			CloudProvider: kops.CloudProviderSpec{
+				AWS: &kops.AWSSpec{},
+			},
+		},
+	}
+	gceCloud := gcemock.InstallMockGCECloud("us-central1", "testproject")
+
+	newExternalIG := func() *kops.InstanceGroup {
+		ig := createMinimalInstanceGroup()
+		ig.Spec.Manager = kops.InstanceManagerExternal
+		ig.Spec.MinSize = nil
+		ig.Spec.MaxSize = nil
+		ig.Spec.Subnets = nil
+		ig.Spec.Zones = []string{"us-east1-b", "europe-west1-c"}
+		return ig
+	}
+
+	grid := []struct {
+		desc     string
+		cluster  *kops.Cluster
+		cloud    fi.Cloud
+		mutate   func(ig *kops.InstanceGroup)
+		expected []string
+	}{
+		{
+			desc:    "valid GCE pure node IG without subnets",
+			cluster: gceCluster,
+		},
+		{
+			desc:    "valid GCE pure node IG with mock GCE cloud",
+			cluster: gceCluster,
+			cloud:   gceCloud,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Zones = []string{"us-central1-ai1a", "us-east1-b", "europe-west12-a"}
+			},
+		},
+		{
+			desc:    "valid GCE pure node IG with existing subnet",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Subnets = []string{"us-central1"}
+			},
+		},
+		{
+			desc:     "not GCE",
+			cluster:  awsCluster,
+			expected: []string{"Forbidden::spec.manager"},
+		},
+		{
+			desc:    "control plane role rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Role = kops.InstanceGroupRoleControlPlane
+				ig.Spec.Subnets = []string{"us-central1"}
+			},
+			expected: []string{"Forbidden::spec.role"},
+		},
+		{
+			desc:    "api server role rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Role = kops.InstanceGroupRoleAPIServer
+			},
+			expected: []string{"Forbidden::spec.role"},
+		},
+		{
+			desc:    "bastion role rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Role = kops.InstanceGroupRoleBastion
+			},
+			expected: []string{"Forbidden::spec.role"},
+		},
+		{
+			desc:    "empty zones rejected without cloud",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Zones = nil
+			},
+			expected: []string{"Required value::spec.zones"},
+		},
+		{
+			desc:    "empty zones rejected once with GCE cloud",
+			cluster: gceCluster,
+			cloud:   gceCloud,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Zones = []string{}
+			},
+			expected: []string{"Required value::spec.zones"},
+		},
+		{
+			desc:    "empty zone entry rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Zones = []string{"us-east1-b", ""}
+			},
+			expected: []string{"Invalid value::spec.zones[1]"},
+		},
+		{
+			desc:    "duplicate zone rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Zones = []string{"us-east1-b", "us-west1-a", "us-east1-b"}
+			},
+			expected: []string{"Duplicate value::spec.zones[2]"},
+		},
+		{
+			desc:    "malformed zones rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Zones = []string{
+					"us-east1",
+					"us-east1-",
+					"us-east1-a-b",
+					"https://www.googleapis.com/compute/v1/projects/p/zones/us-east1-a",
+					"US-EAST1-A",
+					"us-east1-a ",
+				}
+			},
+			expected: []string{
+				"Invalid value::spec.zones[0]",
+				"Invalid value::spec.zones[1]",
+				"Invalid value::spec.zones[2]",
+				"Invalid value::spec.zones[3]",
+				"Invalid value::spec.zones[4]",
+				"Invalid value::spec.zones[5]",
+			},
+		},
+		{
+			desc:    "minSize rejected even when zero",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.MinSize = new(int32(0))
+			},
+			expected: []string{"Forbidden::spec.minSize"},
+		},
+		{
+			desc:    "maxSize rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.MaxSize = new(int32(10))
+			},
+			expected: []string{"Forbidden::spec.maxSize"},
+		},
+		{
+			desc:    "autoscale true rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Autoscale = new(true)
+			},
+			expected: []string{"Forbidden::spec.autoscale"},
+		},
+		{
+			desc:    "autoscale false rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Autoscale = new(false)
+			},
+			expected: []string{"Forbidden::spec.autoscale"},
+		},
+		{
+			desc:    "autoscalePriority rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.AutoscalePriority = 10
+			},
+			expected: []string{"Forbidden::spec.autoscalePriority"},
+		},
+		{
+			desc:    "unknown manager rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Manager = "Unknown"
+			},
+			expected: []string{"Unsupported value::spec.manager"},
+		},
+	}
+
+	for _, g := range grid {
+		t.Run(g.desc, func(t *testing.T) {
+			ig := newExternalIG()
+			if g.mutate != nil {
+				g.mutate(ig)
+			}
+			errs := CrossValidateInstanceGroup(ig, g.cluster, g.cloud, true)
+			testErrors(t, g.desc, errs, g.expected)
+		})
+	}
+
+	t.Run("composite node role rejected", func(t *testing.T) {
+		featureflag.ParseFlags("+ExperimentalRoles")
+		t.Cleanup(func() { featureflag.ParseFlags("-ExperimentalRoles") })
+
+		ig := newExternalIG()
+		ig.Spec.Role = "Node,APIServer"
+		errs := CrossValidateInstanceGroup(ig, gceCluster, nil, true)
+		testErrors(t, "composite node role", errs, []string{
+			"Forbidden::spec.role",
+			"Forbidden::spec.role",
+		})
+	})
 }
 
 // TestValidateInstanceGroupRoleCombinationsCloud covers the cloud gate directly, including the

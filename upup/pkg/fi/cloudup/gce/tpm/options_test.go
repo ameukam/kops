@@ -59,3 +59,187 @@ func TestTPMVerifierOptionsIsZoneAllowed(t *testing.T) {
 		})
 	}
 }
+
+func TestTPMVerifierOptionsIsInstanceGroupAllowed(t *testing.T) {
+	optsWithExternal := TPMVerifierOptions{
+		Region:  "us-central1",
+		Regions: []string{"europe-west1", "us-central1", "us-east1"},
+		ExternalWorkerGroups: map[string][]string{
+			"ext-east": {"us-east1-b", "us-east1-c"},
+			"ext-eu":   {"europe-west1-b"},
+		},
+	}
+
+	optsWithPrimaryOverlap := TPMVerifierOptions{
+		Region:  "us-central1",
+		Regions: []string{"us-central1", "us-east1"},
+		ExternalWorkerGroups: map[string][]string{
+			"ext-mixed": {"us-central1-b", "us-east1-a"},
+		},
+	}
+
+	optsWithNativeMultiRegion := TPMVerifierOptions{
+		Region:  "us-central1",
+		Regions: []string{"us-central1", "us-east1", "us-west1"},
+		ExternalWorkerGroups: map[string][]string{
+			"ext-east": {"us-east1-a"},
+		},
+	}
+
+	tests := []struct {
+		name string
+		opts *TPMVerifierOptions
+		ig   string
+		zone string
+		want bool
+	}{
+		{
+			name: "declared external IG allowed in declared short zone",
+			opts: &optsWithExternal,
+			ig:   "ext-east",
+			zone: "us-east1-b",
+			want: true,
+		},
+		{
+			name: "declared external IG allowed in declared zone URL",
+			opts: &optsWithExternal,
+			ig:   "ext-east",
+			zone: "https://www.googleapis.com/compute/v1/projects/p/zones/us-east1-c",
+			want: true,
+		},
+		{
+			name: "declared external IG rejected in undeclared zone of same region",
+			opts: &optsWithExternal,
+			ig:   "ext-east",
+			zone: "us-east1-d",
+			want: false,
+		},
+		{
+			name: "declared external IG rejected in primary region when not declared",
+			opts: &optsWithExternal,
+			ig:   "ext-east",
+			zone: "us-central1-a",
+			want: false,
+		},
+		{
+			name: "declared external IG rejected in another external IG zone",
+			opts: &optsWithExternal,
+			ig:   "ext-east",
+			zone: "europe-west1-b",
+			want: false,
+		},
+		{
+			name: "control plane IG allowed in primary region",
+			opts: &optsWithExternal,
+			ig:   "control-plane-us-central1-a",
+			zone: "https://www.googleapis.com/compute/v1/projects/p/zones/us-central1-a",
+			want: true,
+		},
+		{
+			name: "control plane IG rejected in external-only region",
+			opts: &optsWithExternal,
+			ig:   "control-plane-us-central1-a",
+			zone: "us-east1-b",
+			want: false,
+		},
+		{
+			name: "undeclared IG rejected in external-only region",
+			opts: &optsWithExternal,
+			ig:   "rogue-nodes",
+			zone: "https://www.googleapis.com/compute/v1/projects/p/zones/europe-west1-b",
+			want: false,
+		},
+		{
+			name: "control plane IG allowed in primary region even when external IG shares primary region",
+			opts: &optsWithPrimaryOverlap,
+			ig:   "control-plane-us-central1-a",
+			zone: "us-central1-a",
+			want: true,
+		},
+		{
+			name: "external IG overlapping primary region is still limited to declared zones",
+			opts: &optsWithPrimaryOverlap,
+			ig:   "ext-mixed",
+			zone: "us-central1-a",
+			want: false,
+		},
+		{
+			name: "external IG overlapping primary region allowed in its declared primary zone",
+			opts: &optsWithPrimaryOverlap,
+			ig:   "ext-mixed",
+			zone: "us-central1-b",
+			want: true,
+		},
+		{
+			name: "undeclared IG rejected in external-only region of overlapping group",
+			opts: &optsWithPrimaryOverlap,
+			ig:   "nodes-us-central1",
+			zone: "us-east1-a",
+			want: false,
+		},
+		{
+			name: "undeclared native IG allowed in non-external native subnet region",
+			opts: &optsWithNativeMultiRegion,
+			ig:   "nodes-us-west1",
+			zone: "https://www.googleapis.com/compute/v1/projects/p/zones/us-west1-b",
+			want: true,
+		},
+		{
+			name: "undeclared native IG rejected in external-only region alongside native multi-region",
+			opts: &optsWithNativeMultiRegion,
+			ig:   "nodes-us-west1",
+			zone: "us-east1-a",
+			want: false,
+		},
+		{
+			name: "declared external IG rejected in native subnet region when not declared there",
+			opts: &optsWithNativeMultiRegion,
+			ig:   "ext-east",
+			zone: "us-west1-b",
+			want: false,
+		},
+		{
+			name: "legacy single-region without external groups preserves behavior",
+			opts: &TPMVerifierOptions{Region: "us-central1"},
+			ig:   "nodes-us-central1",
+			zone: "us-central1-a",
+			want: true,
+		},
+		{
+			name: "legacy single-region rejects other region",
+			opts: &TPMVerifierOptions{Region: "us-central1"},
+			ig:   "nodes-us-central1",
+			zone: "us-east1-a",
+			want: false,
+		},
+		{
+			name: "malformed zone rejected",
+			opts: &optsWithExternal,
+			ig:   "control-plane-us-central1-a",
+			zone: "us-central1-",
+			want: false,
+		},
+		{
+			name: "empty zone rejected",
+			opts: &optsWithExternal,
+			ig:   "ext-east",
+			zone: "",
+			want: false,
+		},
+		{
+			name: "nil options rejected",
+			opts: nil,
+			ig:   "ext-east",
+			zone: "us-east1-b",
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.opts.IsInstanceGroupAllowed(tc.ig, tc.zone); got != tc.want {
+				t.Errorf("IsInstanceGroupAllowed(%q, %q) = %v, want %v", tc.ig, tc.zone, got, tc.want)
+			}
+		})
+	}
+}

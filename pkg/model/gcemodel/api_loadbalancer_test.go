@@ -154,3 +154,99 @@ func TestInternalLoadBalancerMultiRegionGlobalAccess(t *testing.T) {
 		t.Errorf("api forwarding rule AllowGlobalAccess = %v, want true", apiFR.AllowGlobalAccess)
 	}
 }
+
+func TestInternalLoadBalancerExternalWorkerGlobalAccess(t *testing.T) {
+	build := func(t *testing.T, primaryRegion string, allIGs, updatingIGs []*kops.InstanceGroup) (*APILoadBalancerBuilder, *fi.CloudupModelBuilderContext) {
+		t.Helper()
+		cluster := testutils.BuildMinimalClusterGCE("minimal-gce.example.com", "testproject")
+		cluster.Spec.API.LoadBalancer = &kops.LoadBalancerAccessSpec{Type: kops.LoadBalancerTypeInternal}
+		cluster.Spec.Networking.Topology = &kops.TopologySpec{DNS: kops.DNSTypeNone}
+
+		b := &APILoadBalancerBuilder{
+			GCEModelContext: &GCEModelContext{
+				KopsModelContext: &model.KopsModelContext{
+					IAMModelContext:   iam.IAMModelContext{Cluster: cluster},
+					Region:            primaryRegion,
+					AllInstanceGroups: allIGs,
+					InstanceGroups:    updatingIGs,
+				},
+			},
+			Lifecycle: fi.LifecycleSync,
+		}
+		c := &fi.CloudupModelBuilderContext{
+			Tasks: make(map[string]fi.CloudupTask),
+		}
+		if err := b.Build(c); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		return b, c
+	}
+
+	controlPlane := newInstanceGroup("master-us-test1-a", kops.InstanceGroupRoleControlPlane)
+	etcd := newInstanceGroup("etcd-us-test1-a", kops.InstanceGroupRoleEtcd)
+	nativeNodes := newInstanceGroup("nodes", kops.InstanceGroupRoleNode)
+
+	t.Run("single region without external groups keeps AllowGlobalAccess unset", func(t *testing.T) {
+		b, c := build(t, "us-test1", []*kops.InstanceGroup{controlPlane, etcd, nativeNodes}, []*kops.InstanceGroup{controlPlane})
+
+		apiFR := c.Tasks["ForwardingRule/"+b.NameForForwardingRule("api-us-test1-a")].(*gcetasks.ForwardingRule)
+		if apiFR.AllowGlobalAccess != nil {
+			t.Errorf("api forwarding rule AllowGlobalAccess = %v, want nil", *apiFR.AllowGlobalAccess)
+		}
+		kcFR := c.Tasks["ForwardingRule/"+b.NameForForwardingRule("kops-controller-us-test1-a")].(*gcetasks.ForwardingRule)
+		if kcFR.AllowGlobalAccess != nil {
+			t.Errorf("kops-controller forwarding rule AllowGlobalAccess = %v, want nil", *kcFR.AllowGlobalAccess)
+		}
+		etcdFR := c.Tasks["ForwardingRule/"+b.NameForForwardingRule("etcd-us-test1-a")].(*gcetasks.ForwardingRule)
+		if etcdFR.AllowGlobalAccess != nil {
+			t.Errorf("etcd forwarding rule AllowGlobalAccess = %v, want nil", *etcdFR.AllowGlobalAccess)
+		}
+	})
+
+	t.Run("external IG in same region keeps AllowGlobalAccess unset", func(t *testing.T) {
+		extSameRegion := &kops.InstanceGroup{
+			ObjectMeta: metav1.ObjectMeta{Name: "ext-local"},
+			Spec: kops.InstanceGroupSpec{
+				Manager: kops.InstanceManagerExternal,
+				Role:    kops.InstanceGroupRoleNode,
+				Zones:   []string{"us-test1-b"},
+			},
+		}
+		b, c := build(t, "us-test1", []*kops.InstanceGroup{controlPlane, extSameRegion}, []*kops.InstanceGroup{controlPlane})
+
+		apiFR := c.Tasks["ForwardingRule/"+b.NameForForwardingRule("api-us-test1-a")].(*gcetasks.ForwardingRule)
+		if apiFR.AllowGlobalAccess != nil {
+			t.Errorf("api forwarding rule AllowGlobalAccess = %v, want nil", *apiFR.AllowGlobalAccess)
+		}
+		kcFR := c.Tasks["ForwardingRule/"+b.NameForForwardingRule("kops-controller-us-test1-a")].(*gcetasks.ForwardingRule)
+		if kcFR.AllowGlobalAccess != nil {
+			t.Errorf("kops-controller forwarding rule AllowGlobalAccess = %v, want nil", *kcFR.AllowGlobalAccess)
+		}
+	})
+
+	t.Run("external IG in remote region enables AllowGlobalAccess on api and kops-controller but not etcd even when updating subset", func(t *testing.T) {
+		extRemote := &kops.InstanceGroup{
+			ObjectMeta: metav1.ObjectMeta{Name: "ext-east"},
+			Spec: kops.InstanceGroupSpec{
+				Manager: kops.InstanceManagerExternal,
+				Role:    kops.InstanceGroupRoleNode,
+				Zones:   []string{"us-east1-b"},
+			},
+		}
+		// Only nativeNodes is being updated; extRemote is only in AllInstanceGroups.
+		b, c := build(t, "us-test1", []*kops.InstanceGroup{controlPlane, etcd, nativeNodes, extRemote}, []*kops.InstanceGroup{nativeNodes})
+
+		apiFR := c.Tasks["ForwardingRule/"+b.NameForForwardingRule("api-us-test1-a")].(*gcetasks.ForwardingRule)
+		if !fi.ValueOf(apiFR.AllowGlobalAccess) {
+			t.Errorf("api forwarding rule AllowGlobalAccess = %v, want true", apiFR.AllowGlobalAccess)
+		}
+		kcFR := c.Tasks["ForwardingRule/"+b.NameForForwardingRule("kops-controller-us-test1-a")].(*gcetasks.ForwardingRule)
+		if !fi.ValueOf(kcFR.AllowGlobalAccess) {
+			t.Errorf("kops-controller forwarding rule AllowGlobalAccess = %v, want true", kcFR.AllowGlobalAccess)
+		}
+		etcdFR := c.Tasks["ForwardingRule/"+b.NameForForwardingRule("etcd-us-test1-a")].(*gcetasks.ForwardingRule)
+		if etcdFR.AllowGlobalAccess != nil {
+			t.Errorf("etcd forwarding rule AllowGlobalAccess = %v, want nil", *etcdFR.AllowGlobalAccess)
+		}
+	})
+}

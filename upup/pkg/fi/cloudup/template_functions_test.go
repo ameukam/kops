@@ -637,6 +637,18 @@ func TestGetClusterAutoscalerNodeGroupsGCE(t *testing.T) {
 		expected map[string]ClusterAutoscalerNodeGroup
 	}{
 		{
+			desc: "external capacity is not managed by the cluster autoscaler",
+			ig: &kops.InstanceGroup{
+				ObjectMeta: metav1.ObjectMeta{Name: "remote"},
+				Spec: kops.InstanceGroupSpec{
+					Manager: kops.InstanceManagerExternal,
+					Role:    kops.InstanceGroupRoleNode,
+					Zones:   []string{"us-east1-b"},
+				},
+			},
+			expected: map[string]ClusterAutoscalerNodeGroup{},
+		},
+		{
 			desc: "single zone",
 			ig:   newIG("nodes", 1, 10, []string{"us-test1-a"}),
 			expected: map[string]ClusterAutoscalerNodeGroup{

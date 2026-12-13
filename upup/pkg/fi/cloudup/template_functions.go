@@ -1168,6 +1168,9 @@ func (tf *TemplateFunctions) GetClusterAutoscalerNodeGroups() (map[string]Cluste
 	}
 	groups := make(map[string]ClusterAutoscalerNodeGroup)
 	for _, ig := range instanceGroups {
+		if ig.Spec.Manager == kops.InstanceManagerExternal {
+			continue
+		}
 		if ig.Spec.Role.HasNode() && (ig.Spec.Autoscale == nil || fi.ValueOf(ig.Spec.Autoscale)) {
 			group := ClusterAutoscalerNodeGroup{
 				AutoScale: ig.Spec.Autoscale,

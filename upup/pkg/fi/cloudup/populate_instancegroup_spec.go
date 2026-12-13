@@ -135,7 +135,7 @@ func PopulateInstanceGroupSpec(cluster *kops.Cluster, input *kops.InstanceGroup,
 				return nil, fmt.Errorf("error assigning default machine type for nodes: %v", err)
 			}
 		}
-		if ig.Spec.Manager != kops.InstanceManagerKarpenter {
+		if ig.Spec.Manager != kops.InstanceManagerKarpenter && ig.Spec.Manager != kops.InstanceManagerExternal {
 			if ig.Spec.MinSize == nil {
 				ig.Spec.MinSize = new(int32(2))
 			}
@@ -179,7 +179,7 @@ func PopulateInstanceGroupSpec(cluster *kops.Cluster, input *kops.InstanceGroup,
 				}
 			}
 		}
-	} else {
+	} else if ig.Spec.Manager != kops.InstanceManagerExternal {
 		if len(ig.Spec.Subnets) == 0 {
 			for _, subnet := range cluster.Spec.Networking.Subnets {
 				if subnet.Type != kops.SubnetTypeDualStack && subnet.Type != kops.SubnetTypeUtility {
@@ -197,7 +197,7 @@ func PopulateInstanceGroupSpec(cluster *kops.Cluster, input *kops.InstanceGroup,
 		}
 	}
 
-	if len(ig.Spec.Subnets) == 0 {
+	if len(ig.Spec.Subnets) == 0 && ig.Spec.Manager != kops.InstanceManagerExternal {
 		return nil, fmt.Errorf("unable to infer any Subnets for InstanceGroup %s ", ig.ObjectMeta.Name)
 	}
 

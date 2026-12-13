@@ -24,6 +24,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"strings"
 	"testing"
 )
 
@@ -366,5 +367,39 @@ func TestBareMetalKeyValidationAndSignatures(t *testing.T) {
 				t.Fatalf("VerifyBareMetalSignature accepted tampered payload")
 			}
 		})
+	}
+
+	// Reject private key PEM
+	ecPrivDER, err := x509.MarshalECPrivateKey(ecKey)
+	if err != nil {
+		t.Fatalf("marshal EC private key: %v", err)
+	}
+	privPEM := string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: ecPrivDER}))
+	if _, err := ParseAndValidateBareMetalPublicKey(privPEM); err == nil || !strings.Contains(err.Error(), "not a private key") {
+		t.Fatalf("expected private key rejection, got %v", err)
+	}
+
+	// Reject weak RSA-1024 key
+	weakRSA, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatalf("generating weak RSA key: %v", err)
+	}
+	if _, err := ParseAndValidateBareMetalPublicKey(encodePub(&weakRSA.PublicKey)); err == nil || !strings.Contains(err.Error(), "at least 2048") {
+		t.Fatalf("expected weak RSA key rejection, got %v", err)
+	}
+
+	// Reject P-224 ECDSA key
+	p224Key, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generating P-224 key: %v", err)
+	}
+	if _, err := ParseAndValidateBareMetalPublicKey(encodePub(&p224Key.PublicKey)); err == nil || !strings.Contains(err.Error(), "unsupported ECDSA curve") {
+		t.Fatalf("expected P-224 rejection, got %v", err)
+	}
+
+	// Reject multiple PEM blocks
+	doublePEM := encodePub(&ecKey.PublicKey) + encodePub(edPub)
+	if _, err := ParseAndValidateBareMetalPublicKey(doublePEM); err == nil || !strings.Contains(err.Error(), "single PEM block") {
+		t.Fatalf("expected multi-block rejection, got %v", err)
 	}
 }

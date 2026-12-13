@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"k8s.io/kops/pkg/assets"
 	"k8s.io/kops/upup/pkg/fi"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gce"
+	"k8s.io/kops/upup/pkg/fi/cloudup/terraform"
 	"k8s.io/kops/util/pkg/vfs"
 )
 
@@ -68,6 +70,31 @@ func TestServiceAccount(t *testing.T) {
 	{
 		allTasks := buildTasks()
 		checkNoChanges(t, ctx, cloud, allTasks)
+	}
+}
+
+func TestServiceAccountExternalIAMHandoff(t *testing.T) {
+	project := "testproject"
+	target := terraform.NewTerraformTarget(gcemock.InstallMockGCECloud("us-central1", project), project, t.TempDir(), nil)
+	sa := &ServiceAccount{
+		Name:               new("control-plane"),
+		Email:              new("control-plane@testproject.iam.gserviceaccount.com"),
+		ExternalProjectIAM: new(true),
+	}
+	if err := sa.RenderTerraform(target, nil, sa, sa); err != nil {
+		t.Fatal(err)
+	}
+	if err := target.Finish(nil); err != nil {
+		t.Fatal(err)
+	}
+	hcl := string(target.Files["kubernetes.tf"])
+	for _, resource := range []string{"google_project_iam_binding", "google_project_iam_member"} {
+		if !strings.Contains(hcl, "from = "+resource+".serviceaccount-control-plane") || strings.Contains(hcl, `resource "`+resource+`"`) {
+			t.Fatalf("expected handoff of %s without managing the grant:\n%s", resource, hcl)
+		}
+	}
+	if strings.Count(hcl, "destroy = false") != 2 || !strings.Contains(hcl, `resource "google_service_account"`) {
+		t.Fatalf("expected non-destructive handoff retaining the service account:\n%s", hcl)
 	}
 }
 

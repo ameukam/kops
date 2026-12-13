@@ -30,6 +30,9 @@ import (
 	"k8s.io/kops/upup/pkg/fi/cloudup/terraformWriter"
 )
 
+// ControlPlaneIAMBinding is the Terraform resource name for the control-plane project role.
+const ControlPlaneIAMBinding = "serviceaccount-control-plane"
+
 // +kops:fitask
 type ServiceAccount struct {
 	Name      *string
@@ -40,6 +43,9 @@ type ServiceAccount struct {
 	DisplayName *string
 
 	Shared *bool
+
+	// ExternalProjectIAM releases previously managed project grants from Terraform state.
+	ExternalProjectIAM *bool
 }
 
 var _ fi.CompareWithID = (*ServiceAccount)(nil)
@@ -87,6 +93,7 @@ func (e *ServiceAccount) Find(c *fi.CloudupContext) (*ServiceAccount, error) {
 	actual.Lifecycle = e.Lifecycle
 	actual.Name = e.Name
 	actual.Shared = e.Shared
+	actual.ExternalProjectIAM = e.ExternalProjectIAM
 
 	return actual, nil
 }
@@ -174,6 +181,15 @@ type terraformServiceAccount struct {
 }
 
 func (_ *ServiceAccount) RenderTerraform(t *terraform.TerraformTarget, a, e, changes *ServiceAccount) error {
+	if fi.ValueOf(e.ExternalProjectIAM) {
+		// Hand off both the legacy authoritative binding and the newer member
+		// without revoking anyone's access during the ownership transition.
+		for _, resource := range []string{"google_project_iam_binding", "google_project_iam_member"} {
+			if err := t.RenderRemovedResource(resource, ControlPlaneIAMBinding); err != nil {
+				return err
+			}
+		}
+	}
 	shared := fi.ValueOf(e.Shared)
 	if shared {
 		// Not terraform owned / managed

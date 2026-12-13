@@ -1016,6 +1016,9 @@ type CloudConfiguration struct {
 	// GCEBinariesLocation is the location of the GCE cloud provider binaries.
 	// +k8s:conversion-gen=false
 	GCEBinariesLocation *string `json:"gceBinariesLocation,omitempty"`
+	// GCEExternalProjectIAM leaves project roles for the control-plane service account to the operator.
+	// +k8s:conversion-gen=false
+	GCEExternalProjectIAM bool `json:"gceExternalProjectIAM,omitempty"`
 	// GCEBareMetalBootstrap configures explicit opt-in key-based bootstrap
 	// authentication for supported GCE x86 bare-metal instances lacking vTPM.
 	// +k8s:conversion-gen=false

@@ -423,6 +423,18 @@ func TestConvertCloudProvider(t *testing.T) {
 			},
 		},
 		{
+			name: "external GCE project IAM survives a legacy config round trip",
+			in: kops.CloudProviderSpec{
+				GCE: &kops.GCESpec{Project: "my-project", ExternalProjectIAM: true},
+			},
+			wantLegacy: "gce",
+			checkExternal: func(t *testing.T, spec *v1alpha2.ClusterSpec) {
+				if spec.CloudConfig == nil || !spec.CloudConfig.GCEExternalProjectIAM {
+					t.Fatal("external GCE project IAM was not preserved")
+				}
+			},
+		},
+		{
 			name: "gce bareMetalBootstrap moves to cloudConfig.gceBareMetalBootstrap",
 			in: kops.CloudProviderSpec{
 				GCE: &kops.GCESpec{

@@ -271,6 +271,9 @@ type GCESpec struct {
 	// BinariesLocation is the location of the GCE cloud provider binaries.
 	BinariesLocation *string `json:"binariesLocation,omitempty"`
 
+	// ExternalProjectIAM leaves project roles for the control-plane service account to the operator.
+	ExternalProjectIAM bool `json:"externalProjectIAM,omitempty"`
+
 	// BareMetalBootstrap configures explicit opt-in key-based bootstrap
 	// authentication for supported GCE x86 bare-metal instances lacking vTPM.
 	BareMetalBootstrap *GCEBareMetalBootstrapSpec `json:"bareMetalBootstrap,omitempty"`

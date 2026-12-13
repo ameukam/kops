@@ -226,6 +226,12 @@ func Convert_v1alpha2_ClusterSpec_To_kops_ClusterSpec(in *ClusterSpec, out *kops
 			}
 			out.CloudProvider.GCE.BinariesLocation = in.CloudConfig.GCEBinariesLocation
 		}
+		if in.CloudConfig.GCEExternalProjectIAM {
+			if out.CloudProvider.GCE == nil {
+				return field.Forbidden(field.NewPath("spec", "cloudConfig", "gceExternalProjectIAM"), "external project IAM supports only GCE")
+			}
+			out.CloudProvider.GCE.ExternalProjectIAM = true
+		}
 		if in.CloudConfig.GCEBareMetalBootstrap != nil {
 			if out.CloudProvider.GCE == nil {
 				return field.Forbidden(field.NewPath("spec").Child("cloudConfig", "gceBareMetalBootstrap"), "GCE bare-metal bootstrap supports only GCE")
@@ -625,6 +631,12 @@ func Convert_kops_ClusterSpec_To_v1alpha2_ClusterSpec(in *kops.ClusterSpec, out 
 				out.CloudConfig = &CloudConfiguration{}
 			}
 			out.CloudConfig.GCEBinariesLocation = gce.BinariesLocation
+		}
+		if gce.ExternalProjectIAM {
+			if out.CloudConfig == nil {
+				out.CloudConfig = &CloudConfiguration{}
+			}
+			out.CloudConfig.GCEExternalProjectIAM = true
 		}
 		if gce.BareMetalBootstrap != nil {
 			if out.CloudConfig == nil {

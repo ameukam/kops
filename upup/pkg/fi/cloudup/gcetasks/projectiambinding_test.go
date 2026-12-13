@@ -77,6 +77,140 @@ func TestProjectIAMBinding(t *testing.T) {
 	}
 }
 
+func TestProjectIAMBindingPreservesV3ConditionalPolicyAndEtag(t *testing.T) {
+	ctx := context.TODO()
+
+	project := "testproject"
+	region := "us-test1"
+	role := "roles/container.serviceAgent"
+	saEmail := "cp@testproject.iam.gserviceaccount.com"
+	saMember := "serviceAccount:" + saEmail
+	existingMember := "serviceAccount:service-123@container-engine-robot.iam.gserviceaccount.com"
+
+	cloud := gcemock.InstallMockGCECloud(region, project)
+
+	initial, err := cloud.CloudResourceManager().Projects.GetIamPolicy(project, getProjectIAMPolicyRequest()).Context(ctx).Do()
+	if err != nil {
+		t.Fatalf("failed to get initial IAM policy: %v", err)
+	}
+
+	condSameRole := &cloudresourcemanager.Expr{
+		Title:       "temporary-access",
+		Description: "conditional grant on same role and member",
+		Expression:  "request.time < timestamp('2030-01-01T00:00:00Z')",
+	}
+	condOtherRole := &cloudresourcemanager.Expr{
+		Title:      "scoped-viewer",
+		Expression: "resource.name.startsWith('projects/testproject/buckets/foo')",
+	}
+
+	seedPolicy := &cloudresourcemanager.Policy{
+		Version: 3,
+		Etag:    initial.Etag,
+		AuditConfigs: []*cloudresourcemanager.AuditConfig{
+			{
+				Service: "allServices",
+				AuditLogConfigs: []*cloudresourcemanager.AuditLogConfig{
+					{LogType: "ADMIN_READ"},
+				},
+			},
+		},
+		Bindings: []*cloudresourcemanager.Binding{
+			{
+				Role:      role,
+				Members:   []string{saMember},
+				Condition: condSameRole,
+			},
+			{
+				Role:    role,
+				Members: []string{existingMember},
+			},
+			{
+				Role:      "roles/viewer",
+				Members:   []string{"user:alice@example.com"},
+				Condition: condOtherRole,
+			},
+		},
+	}
+
+	seeded, err := cloud.CloudResourceManager().Projects.SetIamPolicy(project, &cloudresourcemanager.SetIamPolicyRequest{
+		Policy: seedPolicy,
+	}).Context(ctx).Do()
+	if err != nil {
+		t.Fatalf("failed to seed v3 IAM policy: %v", err)
+	}
+
+	buildTasks := func() map[string]fi.CloudupTask {
+		sa := &ServiceAccount{
+			Lifecycle: fi.LifecycleSync,
+			Email:     new(saEmail),
+		}
+		binding := &ProjectIAMBinding{
+			Name:                 new("serviceaccount-control-plane"),
+			Lifecycle:            fi.LifecycleSync,
+			Project:              new(project),
+			MemberServiceAccount: sa,
+			Role:                 new(role),
+		}
+		return map[string]fi.CloudupTask{
+			"serviceAccount": sa,
+			"binding":        binding,
+		}
+	}
+
+	// Conditional binding on the same role and member must NOT satisfy the unconditional grant.
+	checkHasChanges(t, ctx, cloud, buildTasks())
+	runTasks(t, ctx, cloud, buildTasks())
+	checkNoChanges(t, ctx, cloud, buildTasks())
+
+	got, err := cloud.CloudResourceManager().Projects.GetIamPolicy(project, getProjectIAMPolicyRequest()).Context(ctx).Do()
+	if err != nil {
+		t.Fatalf("failed to read updated IAM policy: %v", err)
+	}
+	if got.Version != 3 {
+		t.Errorf("policy version = %d, want 3", got.Version)
+	}
+	if got.Etag == "" || got.Etag == seeded.Etag {
+		t.Errorf("policy etag = %q, want updated non-empty etag distinct from %q", got.Etag, seeded.Etag)
+	}
+	if len(got.AuditConfigs) != 1 || got.AuditConfigs[0].Service != "allServices" {
+		t.Errorf("audit configs not preserved: %+v", got.AuditConfigs)
+	}
+
+	var foundCondSameRole, foundCondOtherRole, foundUncond bool
+	for _, b := range got.Bindings {
+		switch {
+		case b.Role == role && b.Condition != nil:
+			foundCondSameRole = true
+			if b.Condition.Expression != condSameRole.Expression || b.Condition.Title != condSameRole.Title {
+				t.Errorf("conditional binding on target role altered: %+v", b.Condition)
+			}
+			if !slices.Equal(b.Members, []string{saMember}) {
+				t.Errorf("conditional binding members = %v, want [%s]", b.Members, saMember)
+			}
+		case b.Role == role && b.Condition == nil:
+			foundUncond = true
+			if !slices.Contains(b.Members, existingMember) || !slices.Contains(b.Members, saMember) {
+				t.Errorf("unconditional binding members = %v, want both %q and %q", b.Members, existingMember, saMember)
+			}
+		case b.Role == "roles/viewer" && b.Condition != nil:
+			foundCondOtherRole = true
+			if b.Condition.Expression != condOtherRole.Expression {
+				t.Errorf("other conditional binding altered: %+v", b.Condition)
+			}
+		}
+	}
+	if !foundCondSameRole {
+		t.Errorf("conditional binding for target role was lost")
+	}
+	if !foundCondOtherRole {
+		t.Errorf("conditional binding for roles/viewer was lost")
+	}
+	if !foundUncond {
+		t.Errorf("unconditional binding for target role was not added")
+	}
+}
+
 func TestProjectIAMBindingConditionalOnlyAddsSeparateUnconditionalBinding(t *testing.T) {
 	ctx := context.TODO()
 

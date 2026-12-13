@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/kops/pkg/apis/kops"
 	"k8s.io/kops/pkg/apis/kops/model"
+	"k8s.io/kops/pkg/collections"
 	"k8s.io/kops/pkg/wellknownports"
 	"k8s.io/kops/pkg/wellknownservices"
 	"k8s.io/kops/upup/pkg/fi"
@@ -368,6 +369,55 @@ func (b *APILoadBalancerBuilder) linkToInstanceGroupManager(c *fi.CloudupModelBu
 		igm.Lifecycle = fi.LifecycleIgnore
 	}
 	return igm
+}
+
+type etcdStoreTarget struct {
+	name    string
+	port    int
+	service wellknownservices.WellKnownService
+	igms    []*gcetasks.InstanceGroupManager
+}
+
+func etcdStorePortAndService(name string) (int, wellknownservices.WellKnownService, bool) {
+	switch name {
+	case "main":
+		return wellknownports.EtcdMainClientPort, wellknownservices.EtcdMain, true
+	case "events":
+		return wellknownports.EtcdEventsClientPort, wellknownservices.EtcdEvents, true
+	case "leases":
+		return wellknownports.EtcdLeasesClientPort, wellknownservices.EtcdLeases, true
+	default:
+		return 0, "", false
+	}
+}
+
+func (b *APILoadBalancerBuilder) resolveEtcdStores(etcdIGMsByIG map[string]*gcetasks.InstanceGroupManager) ([]etcdStoreTarget, error) {
+	var stores []etcdStoreTarget
+	for _, cluster := range b.Cluster.Spec.EtcdClusters {
+		port, service, ok := etcdStorePortAndService(cluster.Name)
+		if !ok {
+			continue
+		}
+		target := etcdStoreTarget{name: cluster.Name, port: port, service: service}
+		members := collections.NewSet[string]()
+		for _, member := range cluster.Members {
+			members.Insert(fi.ValueOf(member.InstanceGroup))
+		}
+		// Use a stable group order even if the stores list their members in different orders.
+		for _, ig := range b.AllInstanceGroups {
+			if igm := etcdIGMsByIG[ig.Name]; igm != nil && members.Has(ig.Name) {
+				target.igms = append(target.igms, igm)
+			}
+		}
+		if len(target.igms) == 0 {
+			return nil, fmt.Errorf("no member of etcd cluster %q serves the internal etcd endpoint", cluster.Name)
+		}
+		stores = append(stores, target)
+	}
+	if len(stores) == 0 {
+		return nil, fmt.Errorf("no Kubernetes etcd stores configured for the internal load balancer")
+	}
+	return stores, nil
 }
 
 func (b *APILoadBalancerBuilder) createEtcdInternalLB(c *fi.CloudupModelBuilderContext, etcdIGMs []*gcetasks.InstanceGroupManager) error {

@@ -34,6 +34,10 @@ import (
 func buildInternalLBWhenUpdatingOnlyNodes(t *testing.T, instanceGroups ...*kops.InstanceGroup) (*APILoadBalancerBuilder, *fi.CloudupModelBuilderContext) {
 	cluster := testutils.BuildMinimalClusterGCE("minimal-gce.example.com", "testproject")
 	cluster.Spec.API.LoadBalancer = &kops.LoadBalancerAccessSpec{Type: kops.LoadBalancerTypeInternal}
+	cluster.Spec.EtcdClusters = []kops.EtcdClusterSpec{
+		{Name: "main", Members: etcdMembersForIGs(instanceGroups...)},
+		{Name: "events", Members: etcdMembersForIGs(instanceGroups...)},
+	}
 
 	nodes := newInstanceGroup("nodes", kops.InstanceGroupRoleNode)
 	b := &APILoadBalancerBuilder{
@@ -153,6 +157,28 @@ func TestInternalLoadBalancerMultiRegionGlobalAccess(t *testing.T) {
 	if !fi.ValueOf(apiFR.AllowGlobalAccess) {
 		t.Errorf("api forwarding rule AllowGlobalAccess = %v, want true", apiFR.AllowGlobalAccess)
 	}
+}
+
+func newZonalInstanceGroup(name string, role kops.InstanceGroupRole, subnet, zone string) *kops.InstanceGroup {
+	return &kops.InstanceGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: kops.InstanceGroupSpec{
+			Role:    role,
+			Subnets: []string{subnet},
+			Zones:   []string{zone},
+		},
+	}
+}
+
+func etcdMembersForIGs(igs ...*kops.InstanceGroup) []kops.EtcdMemberSpec {
+	members := make([]kops.EtcdMemberSpec, 0, len(igs))
+	for i, ig := range igs {
+		members = append(members, kops.EtcdMemberSpec{
+			Name:          string(rune('a' + i)),
+			InstanceGroup: new(ig.Name),
+		})
+	}
+	return members
 }
 
 func TestInternalLoadBalancerExternalWorkerGlobalAccess(t *testing.T) {

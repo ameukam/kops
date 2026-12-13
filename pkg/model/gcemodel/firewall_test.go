@@ -124,3 +124,73 @@ func assertCNIAllowances(t *testing.T, b *FirewallModelBuilder, c *fi.CloudupMod
 		t.Errorf("firewall rule %q allows %v, expected %v", rule, actual, expected)
 	}
 }
+
+func TestFirewallDedicatedAPIServerAndSplitEtcdPaths(t *testing.T) {
+	cluster := testutils.BuildMinimalClusterGCE("split-etcd.example.com", "testproject")
+	cluster.Spec.API.LoadBalancer = &kops.LoadBalancerAccessSpec{Type: kops.LoadBalancerTypePublic}
+	cluster.Spec.Networking.Subnets = []kops.ClusterSubnetSpec{
+		{Name: "us-central1", Region: "us-central1", CIDR: "10.0.0.0/20", Type: kops.SubnetTypePrivate},
+	}
+	cluster.Spec.Networking.PodCIDR = "10.96.0.0/12"
+	cluster.Spec.Networking.GCP = &kops.GCPNetworkingSpec{}
+
+	allIGs := []*kops.InstanceGroup{
+		newZonalInstanceGroup("apiserver-internal", kops.InstanceGroupRoleAPIServer, "us-central1", "us-central1-a"),
+		newZonalInstanceGroup("scheduler", "APIServer,Scheduler", "us-central1", "us-central1-a"),
+		newZonalInstanceGroup("kcm", "APIServer,KubeControllerManager", "us-central1", "us-central1-a"),
+		newZonalInstanceGroup("etcd-main-1", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-a"),
+		newZonalInstanceGroup("etcd-aux-1", kops.InstanceGroupRoleEtcd, "us-central1", "us-central1-b"),
+		newZonalInstanceGroup("nodes", kops.InstanceGroupRoleNode, "us-central1", "us-central1-a"),
+	}
+
+	b := &FirewallModelBuilder{
+		GCEModelContext: &GCEModelContext{
+			KopsModelContext: &model.KopsModelContext{
+				IAMModelContext:   iam.IAMModelContext{Cluster: cluster},
+				AllInstanceGroups: allIGs,
+				InstanceGroups:    allIGs,
+			},
+		},
+		Lifecycle: fi.LifecycleSync,
+	}
+	c := &fi.CloudupModelBuilderContext{Tasks: make(map[string]fi.CloudupTask)}
+	if err := b.Build(c); err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+
+	etcdTag := b.GCETagForRole(kops.InstanceGroupRoleEtcd)
+	apiTag := b.GCETagForRole(kops.InstanceGroupRoleAPIServer)
+	schedulerTag := b.GCETagForRole(kops.InstanceGroupRoleScheduler)
+	kcmTag := b.GCETagForRole(kops.InstanceGroupRoleKubeControllerManager)
+
+	lbHC, ok := c.Tasks["FirewallRule/"+b.NameForFirewallRule("lb-health-checks")].(*gcetasks.FirewallRule)
+	if !ok {
+		t.Fatalf("lb-health-checks firewall rule not found")
+	}
+	if !lbHC.TargetTags.HasAll(etcdTag, apiTag) || !lbHC.Allowed.Has("tcp") {
+		t.Errorf("lb-health-checks must allow tcp to etcd and apiserver tags, got targets=%v allowed=%v", lbHC.TargetTags, lbHC.Allowed)
+	}
+
+	m2m, ok := c.Tasks["FirewallRule/"+b.NameForFirewallRule("master-to-master")].(*gcetasks.FirewallRule)
+	if !ok {
+		t.Fatalf("master-to-master firewall rule not found")
+	}
+	if !m2m.SourceTags.HasAll(apiTag, schedulerTag, kcmTag, etcdTag) || !m2m.TargetTags.HasAll(apiTag, schedulerTag, kcmTag, etcdTag) {
+		t.Errorf("master-to-master must connect all apiserver and etcd role tags, got src=%v dst=%v", m2m.SourceTags, m2m.TargetTags)
+	}
+
+	for _, ruleName := range []string{"node-to-master", "pod-cidrs-to-master"} {
+		rule, ok := c.Tasks["FirewallRule/"+b.NameForFirewallRule(ruleName)].(*gcetasks.FirewallRule)
+		if !ok {
+			t.Fatalf("%s firewall rule not found", ruleName)
+		}
+		if rule.TargetTags.Has(etcdTag) {
+			t.Errorf("%s must not target etcd tag %q", ruleName, etcdTag)
+		}
+		for _, forbidden := range []string{"tcp:4001", "tcp:4002", "tcp:4004"} {
+			if rule.Allowed.Has(forbidden) {
+				t.Errorf("%s must not allow %s", ruleName, forbidden)
+			}
+		}
+	}
+}

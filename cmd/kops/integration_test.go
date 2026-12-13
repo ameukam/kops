@@ -26,6 +26,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"maps"
 	"os"
 	"path"
@@ -302,6 +303,176 @@ func TestMinimalGCEMultiRole(t *testing.T) {
 
 	newIntegrationTest("minimal-gce-multirole.example.com", "minimal_gce_multirole").
 		runTestTerraformGCE(t)
+}
+
+// TestMinimalGCESplitEtcdRendered runs a full GCE Terraform update for a split control plane
+// with main etcd on 5 dedicated hosts and events+leases on a separate set of 3 dedicated hosts.
+// It verifies the rendered Terraform load balancers, health checks, backend membership,
+// firewall rules, etcd-manager manifests, and nodeup configs.
+func TestMinimalGCESplitEtcdRendered(t *testing.T) {
+	t.Setenv("KOPS_RUN_TOO_NEW_VERSION", "1")
+
+	featureflag.ParseFlags("+APIServerNodes,+ExperimentalRoles")
+	defer featureflag.ParseFlags("-APIServerNodes,-ExperimentalRoles")
+
+	const clusterName = "minimal-gce-multirole.example.com"
+	ctx := testcontext.ForTest(t)
+	h := testutils.NewIntegrationTestHarness(t)
+	defer h.Close()
+	h.MockKopsVersion(integrationTestKopsVersion)
+	h.SetupMockGCE()
+
+	it := newIntegrationTest(clusterName, updateClusterTestBase+"minimal_gce_multirole")
+	var stdout bytes.Buffer
+	factory := it.setupCluster(t, ctx, "in-v1alpha2.yaml", stdout)
+	client, err := factory.KopsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster, err := client.GetCluster(ctx, clusterName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups := client.InstanceGroupsFor(cluster)
+	base, err := groups.Get(ctx, "etcd-us-test1-a", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	createMembers := func(prefix string, count int) []kops.EtcdMemberSpec {
+		t.Helper()
+		members := make([]kops.EtcdMemberSpec, count)
+		for i := range members {
+			name := fmt.Sprintf("etcd-%s-%d", prefix, i+1)
+			ig := base.DeepCopy()
+			ig.ObjectMeta = metav1.ObjectMeta{Name: name}
+			ig.Spec.Zones = []string{fmt.Sprintf("us-test1-%c", 'a'+i%3)}
+			if _, err := groups.Create(ctx, ig, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			members[i] = kops.EtcdMemberSpec{Name: string(rune('a' + i)), InstanceGroup: &name}
+		}
+		return members
+	}
+	main := append(createMembers("main", 4), kops.EtcdMemberSpec{Name: "e", InstanceGroup: &base.Name})
+	aux := createMembers("aux", 3)
+	cluster.Spec.EtcdClusters = []kops.EtcdClusterSpec{
+		{Name: "main", Members: main},
+		{Name: "events", Members: aux},
+		{Name: "leases", Members: aux},
+	}
+	if _, err := client.UpdateCluster(ctx, cluster, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	outDir := filepath.Join(h.TempDir, "out")
+	options := &UpdateClusterOptions{}
+	options.InitDefaults()
+	options.Target = "terraform"
+	options.OutDir = outDir
+	options.RunTasksOptions.MaxTaskDuration = 30 * time.Second
+	options.CreateKubecfg = false
+	options.ClusterName = clusterName
+
+	if _, err := RunUpdateCluster(ctx, factory, &stdout, options); err != nil {
+		t.Fatalf("RunUpdateCluster failed: %v", err)
+	}
+
+	resources := readTerraformResources(t, filepath.Join(outDir, "kubernetes.tf"))
+	const suffix = "-minimal-gce-multirole-example-com"
+	for _, tc := range []struct {
+		store, port       string
+		members, excluded []kops.EtcdMemberSpec
+	}{
+		{"main", "4001", main, aux},
+		{"events", "4002", aux, main},
+		{"leases", "4004", aux, main},
+	} {
+		name := "etcd-" + tc.store
+		vip := name + "-us-test1" + suffix
+		if resources["google_compute_address."+vip] == "" {
+			t.Errorf("missing reserved address for %s", name)
+		}
+		rule := resources["google_compute_forwarding_rule."+vip]
+		if !strings.Contains(rule, `["`+tc.port+`"]`) || strings.Contains(rule, "allow_global_access") {
+			t.Errorf("expected a regional forwarding rule on port %s, got %s", tc.port, rule)
+		}
+		check := resources["google_compute_region_health_check."+name+suffix]
+		if !strings.Contains(check, tc.port) {
+			t.Errorf("expected %s health check on port %s, got %s", name, tc.port, check)
+		}
+		backend := resources["google_compute_region_backend_service."+name+suffix]
+		for _, member := range tc.members {
+			if !strings.Contains(backend, *member.InstanceGroup) {
+				t.Errorf("%s backend missing member %q", name, *member.InstanceGroup)
+			}
+		}
+		for _, member := range tc.excluded {
+			if strings.Contains(backend, *member.InstanceGroup) {
+				t.Errorf("%s backend contains unrelated member %q", name, *member.InstanceGroup)
+			}
+		}
+	}
+	if resources["google_compute_region_backend_service.etcd"+suffix] != "" || resources["google_compute_forwarding_rule.etcd-us-test1"+suffix] != "" {
+		t.Error("split stores must not share the legacy etcd load balancer")
+	}
+	if !strings.Contains(resources["google_compute_firewall.lb-health-checks"+suffix], "k8s-io-role-etcd") {
+		t.Error("etcd backend health checks are blocked")
+	}
+	nodeRule := resources["google_compute_firewall.node-to-master"+suffix]
+	if nodeRule == "" || strings.Contains(nodeRule, "role-etcd") || strings.Contains(nodeRule, `"4001"`) || strings.Contains(nodeRule, `"4002"`) || strings.Contains(nodeRule, `"4004"`) {
+		t.Errorf("expected a node-to-master rule without etcd access, got %s", nodeRule)
+	}
+
+	// Verify rendered nodeup configs scope CAs and etcdClusterNames per host role/membership.
+	readData := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(outDir, "data", name))
+		if err != nil {
+			t.Fatalf("reading data/%s: %v", name, err)
+		}
+		return string(b)
+	}
+
+	mainNodeup := readData("aws_s3_object_nodeupconfig-etcd-main-1_content")
+	if !strings.Contains(mainNodeup, "etcd-manager-ca-main:") || strings.Contains(mainNodeup, "etcd-manager-ca-events:") || strings.Contains(mainNodeup, "etcd-manager-ca-leases:") {
+		t.Errorf("etcd-main-1 nodeupconfig has unexpected etcd CAs")
+	}
+
+	auxNodeup := readData("aws_s3_object_nodeupconfig-etcd-aux-1_content")
+	if !strings.Contains(auxNodeup, "etcd-manager-ca-events:") || !strings.Contains(auxNodeup, "etcd-manager-ca-leases:") || strings.Contains(auxNodeup, "etcd-manager-ca-main:") {
+		t.Errorf("etcd-aux-1 nodeupconfig has unexpected etcd CAs")
+	}
+
+	apiNodeup := readData("aws_s3_object_nodeupconfig-internal-us-test1-a_content")
+	for _, want := range []string{
+		"https://127.0.0.1:4001",
+		"/events#https://127.0.0.1:4002",
+		"coordination.k8s.io/leases#https://127.0.0.1:4004",
+		"etcd-clients-ca:",
+	} {
+		if !strings.Contains(apiNodeup, want) {
+			t.Errorf("apiserver nodeupconfig missing %q", want)
+		}
+	}
+
+	// Verify etcd-manager manifests advertise the reachable internal names and PKI paths.
+	for _, tc := range []struct {
+		file string
+		url  string
+		pki  string
+	}{
+		{"aws_s3_object_manifests-etcdmanager-main-etcd-main-1_content", "--client-urls=https://main.etcd.internal." + clusterName + ":4001", "/etc/kubernetes/pki/etcd-manager-main"},
+		{"aws_s3_object_manifests-etcdmanager-events-etcd-aux-1_content", "--client-urls=https://events.etcd.internal." + clusterName + ":4002", "/etc/kubernetes/pki/etcd-manager-events"},
+		{"aws_s3_object_manifests-etcdmanager-leases-etcd-aux-1_content", "--client-urls=https://leases.etcd.internal." + clusterName + ":4004", "/etc/kubernetes/pki/etcd-manager-leases"},
+	} {
+		manifest := readData(tc.file)
+		if !strings.Contains(manifest, tc.url) {
+			t.Errorf("%s missing %q", tc.file, tc.url)
+		}
+		if !strings.Contains(manifest, tc.pki) {
+			t.Errorf("%s missing PKI path %q", tc.file, tc.pki)
+		}
+	}
 }
 
 // TestMinimalGCELongClusterName runs tests on a minimal GCE configuration with a very long cluster name

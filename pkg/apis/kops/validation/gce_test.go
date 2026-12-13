@@ -88,6 +88,89 @@ func TestGCEValidateInstanceGroupSpec(t *testing.T) {
 			machineType: "e2-medium",
 			gceSpec:     &kops.GCEInstanceGroupSpec{},
 		},
+		{
+			name:           "invalid nicType empty string",
+			machineType:    "n4-standard-4",
+			gceSpec:        &kops.GCEInstanceGroupSpec{NicType: new("")},
+			expectedErrors: []string{unsupportedNic},
+		},
+		{
+			name:           "invalid nicType unknown value",
+			machineType:    "n4-standard-4",
+			gceSpec:        &kops.GCEInstanceGroupSpec{NicType: new("IRDMA")},
+			expectedErrors: []string{unsupportedNic},
+		},
+		{
+			name:        "GVNIC allowed on gen4 x86 VM",
+			machineType: "n4-standard-4",
+			gceSpec:     &kops.GCEInstanceGroupSpec{NicType: new("GVNIC")},
+		},
+		{
+			name:        "GVNIC allowed on arm VM",
+			machineType: "c4a-standard-32",
+			gceSpec:     &kops.GCEInstanceGroupSpec{NicType: new("GVNIC")},
+		},
+		{
+			name:        "GVNIC allowed on e2 VM",
+			machineType: "e2-medium",
+			gceSpec:     &kops.GCEInstanceGroupSpec{NicType: new("GVNIC")},
+		},
+		{
+			name:           "GVNIC rejected on bare metal",
+			machineType:    "c4a-highmem-96-metal",
+			gceSpec:        &kops.GCEInstanceGroupSpec{NicType: new("GVNIC")},
+			expectedErrors: []string{invalidNic},
+		},
+		{
+			name:        "IDPF allowed on bare metal",
+			machineType: "c3-standard-192-metal",
+			gceSpec:     &kops.GCEInstanceGroupSpec{NicType: new("IDPF")},
+		},
+		{
+			name:        "IDPF allowed on c4a bare metal",
+			machineType: "c4a-highmem-96-metal",
+			gceSpec:     &kops.GCEInstanceGroupSpec{NicType: new("IDPF")},
+		},
+		{
+			name:           "IDPF rejected on non-metal VM",
+			machineType:    "n4-standard-4",
+			gceSpec:        &kops.GCEInstanceGroupSpec{NicType: new("IDPF")},
+			expectedErrors: []string{invalidNic},
+		},
+		{
+			name:        "VIRTIO_NET allowed on e2",
+			machineType: "e2-medium",
+			gceSpec:     &kops.GCEInstanceGroupSpec{NicType: new("VIRTIO_NET")},
+		},
+		{
+			name:        "VIRTIO_NET allowed on n2",
+			machineType: "n2-standard-8",
+			gceSpec:     &kops.GCEInstanceGroupSpec{NicType: new("VIRTIO_NET")},
+		},
+		{
+			name:           "VIRTIO_NET rejected on gen3 VM",
+			machineType:    "c3-standard-44",
+			gceSpec:        &kops.GCEInstanceGroupSpec{NicType: new("VIRTIO_NET")},
+			expectedErrors: []string{invalidNic},
+		},
+		{
+			name:           "VIRTIO_NET rejected on gen4 VM",
+			machineType:    "n4d-standard-8",
+			gceSpec:        &kops.GCEInstanceGroupSpec{NicType: new("VIRTIO_NET")},
+			expectedErrors: []string{invalidNic},
+		},
+		{
+			name:           "VIRTIO_NET rejected on gen2 arm VM",
+			machineType:    "t2a-standard-4",
+			gceSpec:        &kops.GCEInstanceGroupSpec{NicType: new("VIRTIO_NET")},
+			expectedErrors: []string{invalidNic},
+		},
+		{
+			name:           "VIRTIO_NET rejected on bare metal",
+			machineType:    "c3-standard-192-metal",
+			gceSpec:        &kops.GCEInstanceGroupSpec{NicType: new("VIRTIO_NET")},
+			expectedErrors: []string{invalidNic},
+		},
 	}
 
 	cluster := newGCECluster()

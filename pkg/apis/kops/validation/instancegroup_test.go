@@ -25,8 +25,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	gcemock "k8s.io/kops/cloudmock/gce"
 	"k8s.io/kops/pkg/apis/kops"
 	"k8s.io/kops/pkg/featureflag"
+	"k8s.io/kops/upup/pkg/fi"
 )
 
 func s(v string) *string {
@@ -2313,6 +2315,92 @@ func TestValidateComponents(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCrossValidateExternalInstanceGroup(t *testing.T) {
+	gceCluster := &kops.Cluster{
+		Spec: kops.ClusterSpec{
+			CloudProvider: kops.CloudProviderSpec{
+				GCE: &kops.GCESpec{},
+			},
+			Networking: kops.NetworkingSpec{
+				Subnets: []kops.ClusterSubnetSpec{
+					{Name: "us-central1", Region: "us-central1"},
+				},
+			},
+		},
+	}
+	awsCluster := &kops.Cluster{
+		Spec: kops.ClusterSpec{
+			CloudProvider: kops.CloudProviderSpec{
+				AWS: &kops.AWSSpec{},
+			},
+		},
+	}
+	gceCloud := gcemock.InstallMockGCECloud("us-central1", "testproject")
+
+	newExternalIG := func() *kops.InstanceGroup {
+		ig := createMinimalInstanceGroup()
+		ig.Spec.Manager = kops.InstanceManagerExternal
+		ig.Spec.MinSize = nil
+		ig.Spec.MaxSize = nil
+		ig.Spec.Subnets = nil
+		ig.Spec.Zones = []string{"us-east1-b", "europe-west1-c"}
+		return ig
+	}
+
+	grid := []struct {
+		desc     string
+		cluster  *kops.Cluster
+		cloud    fi.Cloud
+		mutate   func(ig *kops.InstanceGroup)
+		expected []string
+	}{
+		{
+			desc:    "valid GCE pure node IG without subnets",
+			cluster: gceCluster,
+		},
+		{
+			desc:    "valid GCE pure node IG with mock GCE cloud",
+			cluster: gceCluster,
+			cloud:   gceCloud,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Zones = []string{"us-central1-ai1a", "us-east1-b", "europe-west12-a"}
+			},
+		},
+		{
+			desc:    "external template cannot be configured in kOps",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.GCE = &kops.GCEInstanceGroupSpec{EnableNestedVirtualization: new(true)}
+			},
+			expected: []string{"Forbidden::spec.gce"},
+		},
+		{
+			desc:    "valid GCE pure node IG with existing subnet",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Subnets = []string{"us-central1"}
+			},
+		},
+		{
+			desc:     "not GCE",
+			cluster:  awsCluster,
+			expected: []string{"Forbidden::spec.manager"},
+		},
+	}
+
+	for _, g := range grid {
+		t.Run(g.desc, func(t *testing.T) {
+			ig := newExternalIG()
+			if g.mutate != nil {
+				g.mutate(ig)
+			}
+			errs := CrossValidateInstanceGroup(ig, g.cluster, g.cloud, true)
+			testErrors(t, g.desc, errs, g.expected)
+		})
+	}
+
 }
 
 // TestValidateInstanceGroupRoleCombinationsCloud covers the cloud gate directly, including the

@@ -334,4 +334,47 @@ func TestInstanceTemplateGCEOptionsAndAliasIPRanges(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("default_normalization_idempotence", func(t *testing.T) {
+		cloud := gcemock.InstallMockGCECloud("us-central1", "test-project-norm")
+		target := gce.NewGCEAPITarget(cloud)
+		ctx := &fi.CloudupContext{T: fi.CloudupSubContext{Cloud: cloud}}
+
+		// Create a template with unset GCE options (as existing clusters have).
+		base := newTemplate()
+		if err := base.RenderGCE(target, nil, base, base); err != nil {
+			t.Fatalf("RenderGCE error: %v", err)
+		}
+
+		// Simulate GCE returning UNSPECIFIED_NIC_TYPE and explicit default structs.
+		templates, err := cloud.Compute().InstanceTemplates().List(t.Context(), "test-project-norm")
+		if err != nil || len(templates) != 1 {
+			t.Fatalf("expected 1 template, got %d (err=%v)", len(templates), err)
+		}
+		templates[0].Properties.NetworkInterfaces[0].NicType = "UNSPECIFIED_NIC_TYPE"
+		templates[0].Properties.AdvancedMachineFeatures = &compute.AdvancedMachineFeatures{EnableNestedVirtualization: false}
+		templates[0].Properties.NetworkPerformanceConfig = &compute.NetworkPerformanceConfig{TotalEgressBandwidthTier: "DEFAULT"}
+
+		// Matching against unset fields must be idempotent.
+		unsetCand := newTemplate()
+		actual, err := unsetCand.Find(ctx)
+		if err != nil || actual == nil {
+			t.Fatalf("expected Find to match normalized default template, got actual=%v err=%v", actual, err)
+		}
+		if fi.BuildChanges(actual, unsetCand, &InstanceTemplate{}) {
+			t.Errorf("expected no changes for unset candidate against normalized default template")
+		}
+
+		// Matching against explicit false / DEFAULT must also be idempotent.
+		explicitDefaults := newTemplate()
+		explicitDefaults.EnableNestedVirtualization = new(false)
+		explicitDefaults.TotalEgressBandwidthTier = new("DEFAULT")
+		actual, err = explicitDefaults.Find(ctx)
+		if err != nil || actual == nil {
+			t.Fatalf("expected Find to match explicit defaults, got actual=%v err=%v", actual, err)
+		}
+		if fi.BuildChanges(actual, explicitDefaults, &InstanceTemplate{}) {
+			t.Errorf("expected no changes for explicit false/DEFAULT against normalized default template")
+		}
+	})
 }

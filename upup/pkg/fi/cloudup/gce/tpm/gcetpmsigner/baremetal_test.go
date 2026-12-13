@@ -260,4 +260,50 @@ func TestBareMetalAuthenticatorCreateTokenAndKeyPermissions(t *testing.T) {
 		})
 	}
 
+	t.Run("rejects group/world readable private key file", func(t *testing.T) {
+		keyPath := writePrivateKeyFile(t, dir, "world.pem", ecPEM, 0o644)
+		auth, err := NewBareMetalAuthenticator("cluster.example.com", keyPath)
+		if err != nil {
+			t.Fatalf("NewBareMetalAuthenticator error = %v", err)
+		}
+		_, err = auth.CreateToken(body)
+		if err == nil || !strings.Contains(err.Error(), "insecure permissions") {
+			t.Fatalf("expected insecure permissions error, got %v", err)
+		}
+	})
+
+	t.Run("rejects missing private key file without falling back", func(t *testing.T) {
+		auth, err := NewBareMetalAuthenticator("cluster.example.com", filepath.Join(dir, "does-not-exist.pem"))
+		if err != nil {
+			t.Fatalf("NewBareMetalAuthenticator error = %v", err)
+		}
+		_, err = auth.CreateToken(body)
+		if err == nil || !strings.Contains(err.Error(), "opening bare-metal private key") {
+			t.Fatalf("expected file open error, got %v", err)
+		}
+	})
+
+	t.Run("rejects weak RSA-1024 private key file", func(t *testing.T) {
+		weakRSA, err := rsa.GenerateKey(rand.Reader, 1024)
+		if err != nil {
+			t.Fatalf("generating weak RSA key: %v", err)
+		}
+		weakPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(weakRSA)})
+		keyPath := writePrivateKeyFile(t, dir, "weak.pem", weakPEM, 0o600)
+		auth, err := NewBareMetalAuthenticator("cluster.example.com", keyPath)
+		if err != nil {
+			t.Fatalf("NewBareMetalAuthenticator error = %v", err)
+		}
+		_, err = auth.CreateToken(body)
+		if err == nil || !strings.Contains(err.Error(), "at least 2048 bits") {
+			t.Fatalf("expected weak RSA key error, got %v", err)
+		}
+	})
+
+	t.Run("rejects relative private key path", func(t *testing.T) {
+		_, err := NewBareMetalAuthenticator("cluster.example.com", "relative/private.pem")
+		if err == nil || !strings.Contains(err.Error(), "clean absolute path") {
+			t.Fatalf("expected absolute path error, got %v", err)
+		}
+	})
 }

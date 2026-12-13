@@ -239,8 +239,12 @@ func (b *APILoadBalancerBuilder) createInternalLB(c *fi.CloudupModelBuilderConte
 		return err
 	}
 
+	regions, err := gce.ClusterRegions(b.Region, b.Cluster, b.AllInstanceGroups)
+	if err != nil {
+		return err
+	}
 	var allowGlobalAccess *bool
-	if b.isMultiRegion() {
+	if len(regions) > 1 {
 		allowGlobalAccess = new(true)
 	}
 
@@ -348,21 +352,6 @@ func (b *APILoadBalancerBuilder) createInternalLB(c *fi.CloudupModelBuilderConte
 	}
 
 	return nil
-}
-
-func (b *APILoadBalancerBuilder) isMultiRegion() bool {
-	seen := ""
-	for _, sn := range b.Cluster.Spec.Networking.Subnets {
-		if sn.Region == "" {
-			continue
-		}
-		if seen == "" {
-			seen = sn.Region
-		} else if sn.Region != seen {
-			return true
-		}
-	}
-	return false
 }
 
 // linkToInstanceGroupManager returns a link to the MIG of an instance group in a zone. The MIGs of

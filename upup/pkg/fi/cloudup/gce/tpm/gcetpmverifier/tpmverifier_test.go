@@ -338,6 +338,40 @@ func TestVerifyTokenRegionalTemplate(t *testing.T) {
 	}
 }
 
+func TestVerifyTokenExternalWorker(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		marker    bool
+		group     string
+		zone      string
+		wantError string
+	}{
+		{"declared zone", true, "nodes", testZone, ""},
+		{"wrong zone in same region", true, "nodes", testRegion + "-b", "not allowed in zone"},
+		{"undeclared group", true, "other", testZone, "not allowed in zone"},
+		{"managed template in external region", false, "other", testZone, "not allowed in zone"},
+		{"missing ownership marker", false, "nodes", testZone, "does not match the manager"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := defaultFakeComputeAPI(t)
+			if tc.marker {
+				metadata := fake.instanceTemplate.Properties.Metadata
+				metadata.Items = append(metadata.Items, &compute.MetadataItems{
+					Key: gcemetadata.MetadataKeyInstanceGroupManager, Value: ptr.To("External"),
+				})
+			}
+			verifier := newTestVerifier(t, fake)
+			verifier.opt.Region = "us-central1"
+			verifier.opt.Regions = []string{"us-central1", testRegion}
+			verifier.opt.ExternalWorkerGroups = map[string][]string{tc.group: {tc.zone}}
+			result := runVerify(t, verifier, fake.signingKey, tc.wantError)
+			if result != nil && (result.InstanceGroupName != "nodes" || result.NodeName != testInstance) {
+				t.Fatalf("unexpected external worker identity: %+v", result)
+			}
+		})
+	}
+}
+
 func TestVerifyTokenRejectsBadSignature(t *testing.T) {
 	fake := defaultFakeComputeAPI(t)
 	verifier := newTestVerifier(t, fake)

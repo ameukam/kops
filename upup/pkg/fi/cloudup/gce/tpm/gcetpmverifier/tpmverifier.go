@@ -43,7 +43,6 @@ import (
 	nodeidentitygce "k8s.io/kops/pkg/nodeidentity/gce"
 	"k8s.io/kops/pkg/wellknownports"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gce"
-	"k8s.io/kops/upup/pkg/fi/cloudup/gce/gcemetadata"
 	gcetpm "k8s.io/kops/upup/pkg/fi/cloudup/gce/tpm"
 )
 
@@ -181,18 +180,12 @@ func (v *tpmVerifier) VerifyToken(ctx context.Context, rawRequest *http.Request,
 			return nil, err
 		}
 
-		clusterName := gce.GetMetadataValue(instanceTemplate.Properties.Metadata, gcemetadata.MetadataKeyClusterName)
-		if clusterName == "" {
-			return nil, fmt.Errorf("could not determine cluster for instance %s", instance.SelfLink)
+		instanceGroupName, err = nodeidentitygce.InstanceGroupForTemplate(v.opt.ClusterName, &v.opt, instance, instanceTemplate)
+		if err != nil {
+			return nil, err
 		}
-		if clusterName != v.opt.ClusterName {
-			return nil, fmt.Errorf("clusterName does not match expected: got %q, want %q", clusterName, v.opt.ClusterName)
-		}
-
-		instanceGroupName = gce.GetMetadataValue(instanceTemplate.Properties.Metadata, nodeidentitygce.MetadataKeyInstanceGroupName)
-		if instanceGroupName == "" {
-			return nil, fmt.Errorf("ig name not set on instance template %s", instanceTemplate.Name)
-		}
+	} else if !v.opt.IsInstanceGroupAllowed("", instance.Zone) {
+		return nil, fmt.Errorf("CAPI instance not allowed in zone %q", instance.Zone)
 	}
 
 	sans, err := GetInstanceCertificateAlternateNames(instance)

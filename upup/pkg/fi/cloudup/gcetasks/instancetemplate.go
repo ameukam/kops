@@ -82,6 +82,15 @@ type InstanceTemplate struct {
 	// StackType indicates the address families supported (IPV4_IPV6 or IPV4_ONLY)
 	StackType *string
 
+	// EnableNestedVirtualization enables nested virtualization via AdvancedMachineFeatures.
+	EnableNestedVirtualization *bool
+
+	// NicType specifies the virtual network interface type (GVNIC, IDPF, or VIRTIO_NET).
+	NicType *string
+
+	// TotalEgressBandwidthTier specifies the per-VM egress bandwidth tier (DEFAULT or TIER_1).
+	TotalEgressBandwidthTier *string
+
 	// ID is the actual name
 	ID *string
 
@@ -149,11 +158,27 @@ func (e *InstanceTemplate) Find(c *fi.CloudupContext) (*InstanceTemplate, error)
 			actual.Preemptible = &p.Scheduling.Preemptible
 			actual.GCPProvisioningModel = &p.Scheduling.ProvisioningModel
 		}
+
+		enableNestedVirtualization := false
+		if p.AdvancedMachineFeatures != nil {
+			enableNestedVirtualization = p.AdvancedMachineFeatures.EnableNestedVirtualization
+		}
+		actual.EnableNestedVirtualization = &enableNestedVirtualization
+
+		totalEgressBandwidthTier := "DEFAULT"
+		if p.NetworkPerformanceConfig != nil && p.NetworkPerformanceConfig.TotalEgressBandwidthTier != "" {
+			totalEgressBandwidthTier = p.NetworkPerformanceConfig.TotalEgressBandwidthTier
+		}
+		actual.TotalEgressBandwidthTier = &totalEgressBandwidthTier
+
 		if len(p.NetworkInterfaces) != 0 {
 			ni := p.NetworkInterfaces[0]
 			actual.Network = &Network{Name: new(lastComponent(ni.Network))}
 			if ni.StackType != "" {
 				actual.StackType = &ni.StackType
+			}
+			if ni.NicType != "" && ni.NicType != "UNSPECIFIED_NIC_TYPE" {
+				actual.NicType = new(ni.NicType)
 			}
 
 			if len(ni.AliasIpRanges) != 0 {
@@ -395,6 +420,9 @@ func (e *InstanceTemplate) mapToGCE(project string, region string) (*compute.Ins
 	if e.StackType != nil {
 		ni.StackType = fi.ValueOf(e.StackType)
 	}
+	if nicType := fi.ValueOf(e.NicType); nicType != "" {
+		ni.NicType = nicType
+	}
 
 	if e.Subnet != nil {
 		subnetRegion := region
@@ -452,9 +480,25 @@ func (e *InstanceTemplate) mapToGCE(project string, region string) (*compute.Ins
 		}
 	}
 
+	var advancedMachineFeatures *compute.AdvancedMachineFeatures
+	if fi.ValueOf(e.EnableNestedVirtualization) {
+		advancedMachineFeatures = &compute.AdvancedMachineFeatures{
+			EnableNestedVirtualization: true,
+		}
+	}
+
+	var networkPerformanceConfig *compute.NetworkPerformanceConfig
+	if tier := fi.ValueOf(e.TotalEgressBandwidthTier); tier != "" {
+		networkPerformanceConfig = &compute.NetworkPerformanceConfig{
+			TotalEgressBandwidthTier: tier,
+		}
+	}
+
 	i := &compute.InstanceTemplate{
 		Kind: "compute#instanceTemplate",
 		Properties: &compute.InstanceProperties{
+			AdvancedMachineFeatures: advancedMachineFeatures,
+
 			CanIpForward: *e.CanIPForward,
 
 			Disks: disks,
@@ -468,7 +512,8 @@ func (e *InstanceTemplate) mapToGCE(project string, region string) (*compute.Ins
 				Items: metadataItems,
 			},
 
-			NetworkInterfaces: networkInterfaces,
+			NetworkInterfaces:        networkInterfaces,
+			NetworkPerformanceConfig: networkPerformanceConfig,
 
 			Scheduling: scheduling,
 
@@ -526,6 +571,31 @@ func matches(l, r *compute.InstanceTemplate) bool {
 				nis[idx] = &niCopy
 			}
 			c.NetworkInterfaces = nis
+		}
+		if c.AdvancedMachineFeatures != nil {
+			amf := *c.AdvancedMachineFeatures
+			amf.ForceSendFields = nil
+			amf.NullFields = nil
+			if !amf.EnableNestedVirtualization &&
+				!amf.EnableUefiNetworking &&
+				amf.PerformanceMonitoringUnit == "" &&
+				amf.ThreadsPerCore == 0 &&
+				amf.TurboMode == "" &&
+				amf.VisibleCoreCount == 0 {
+				c.AdvancedMachineFeatures = nil
+			} else {
+				c.AdvancedMachineFeatures = &amf
+			}
+		}
+		if c.NetworkPerformanceConfig != nil {
+			npc := *c.NetworkPerformanceConfig
+			npc.ForceSendFields = nil
+			npc.NullFields = nil
+			if npc.TotalEgressBandwidthTier == "" || npc.TotalEgressBandwidthTier == "DEFAULT" {
+				c.NetworkPerformanceConfig = nil
+			} else {
+				c.NetworkPerformanceConfig = &npc
+			}
 		}
 		return &c
 	}

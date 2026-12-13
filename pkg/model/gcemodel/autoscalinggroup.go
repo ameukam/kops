@@ -17,7 +17,10 @@ limitations under the License.
 package gcemodel
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
@@ -31,6 +34,7 @@ import (
 	"k8s.io/kops/upup/pkg/fi/cloudup/gce"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gce/gcemetadata"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gcetasks"
+	"k8s.io/kops/upup/pkg/fi/fitasks"
 )
 
 const (
@@ -139,12 +143,7 @@ func (b *AutoscalingGroupModelBuilder) buildInstanceTemplate(c *fi.CloudupModelB
 		}
 
 		if startupScript != nil {
-			if gce.UseStartupScript(b.Cluster.Spec.CloudProvider.GCE, ig) {
-				t.Metadata["startup-script"] = startupScript
-			} else {
-				// Use "user-data" instead of "startup-script", for compatibility with cloud-init
-				t.Metadata["user-data"] = startupScript
-			}
+			t.Metadata[b.scriptMetadataKey(ig)] = startupScript
 		}
 
 		if ig.Spec.Role.HasNode() {
@@ -347,8 +346,72 @@ func SplitCountAcrossZones(count int, zones []string) map[string]int {
 	return countByZone
 }
 
+func (b *AutoscalingGroupModelBuilder) scriptMetadataKey(ig *kops.InstanceGroup) string {
+	if gce.UseStartupScript(b.Cluster.Spec.CloudProvider.GCE, ig) {
+		return "startup-script"
+	}
+	return "user-data" // cloud-init
+}
+
+// externalWorkerBootstrap exports the template inputs owned by kOps. The external
+// provisioner supplies the subnet, machine, service account and zonal MIG.
+type externalWorkerBootstrap struct {
+	script    fi.Resource
+	scriptKey string
+	cluster   string
+	group     string
+	nodeTag   string
+}
+
+func (m *externalWorkerBootstrap) GetDependencies(tasks map[string]fi.CloudupTask) []fi.CloudupTask {
+	return fi.FindDependencies(tasks, m.script)
+}
+
+func (m *externalWorkerBootstrap) Open() (io.Reader, error) {
+	script, err := fi.ResourceAsString(m.script)
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(struct {
+		Metadata map[string]string `json:"metadata"`
+		Tags     []string          `json:"tags"`
+	}{
+		Metadata: map[string]string{
+			gcemetadata.MetadataKeyClusterName:           m.cluster,
+			gcemetadata.MetadataKeyInstanceGroupManager:  string(kops.InstanceManagerExternal),
+			nodeidentitygce.MetadataKeyInstanceGroupName: m.group,
+			m.scriptKey: script,
+		},
+		Tags: []string{m.nodeTag},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return bytes.NewReader(data), nil
+}
+
 func (b *AutoscalingGroupModelBuilder) Build(c *fi.CloudupModelBuilderContext) error {
 	for _, ig := range b.InstanceGroups {
+		if ig.Spec.Manager == kops.InstanceManagerExternal {
+			script, err := b.BootstrapScriptBuilder.ResourceNodeUp(c, ig)
+			if err != nil {
+				return err
+			}
+			c.AddTask(&fitasks.ManagedFile{
+				Name:      new("gce-bootstrap-" + ig.Name),
+				Lifecycle: b.Lifecycle,
+				Location:  new("igconfig/node/" + ig.Name + "/gce.json"),
+				Contents: &externalWorkerBootstrap{
+					script:    script,
+					scriptKey: b.scriptMetadataKey(ig),
+					cluster:   b.ClusterName(),
+					group:     ig.Name,
+					nodeTag:   b.GCETagForRole(kops.InstanceGroupRoleNode),
+				},
+			})
+			continue
+		}
+
 		subnets, err := b.GatherSubnets(ig)
 		if err != nil {
 			return err

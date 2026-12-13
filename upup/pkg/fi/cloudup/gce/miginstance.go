@@ -46,10 +46,23 @@ func GetInstanceTemplateForMIGMember(ctx context.Context, computeService *comput
 		return nil, fmt.Errorf("instance %s did not have Version set", instance.Name)
 	}
 
-	templateName := LastComponent(migMember.Version.InstanceTemplate)
-	instanceTemplate, err := computeService.InstanceTemplates.Get(project, templateName).Context(ctx).Do()
+	// A regional template and a global template can share a name. Fetch the
+	// precise version used by this member, not the current default of the MIG.
+	ref, err := ParseGoogleCloudURL(migMember.Version.InstanceTemplate)
 	if err != nil {
-		return nil, fmt.Errorf("error fetching GCE instance group template %q: %v", templateName, err)
+		return nil, fmt.Errorf("parsing instance template for %s: %w", instance.Name, err)
+	}
+	if ref.Project != project || ref.Type != "instanceTemplates" || ref.Name == "" || ref.Zone != "" || ref.Global == (ref.Region != "") {
+		return nil, fmt.Errorf("unexpected instance template reference %q for project %q", migMember.Version.InstanceTemplate, project)
+	}
+	var instanceTemplate *compute.InstanceTemplate
+	if ref.Global {
+		instanceTemplate, err = computeService.InstanceTemplates.Get(project, ref.Name).Context(ctx).Do()
+	} else {
+		instanceTemplate, err = computeService.RegionInstanceTemplates.Get(project, ref.Region, ref.Name).Context(ctx).Do()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("error fetching GCE instance group template %q: %w", migMember.Version.InstanceTemplate, err)
 	}
 
 	return instanceTemplate, nil

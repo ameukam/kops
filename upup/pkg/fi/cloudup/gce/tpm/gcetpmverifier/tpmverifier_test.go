@@ -97,7 +97,8 @@ func (f *fakeComputeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		response = &compute.InstanceGroupManagersListManagedInstancesResponse{
 			ManagedInstances: f.managedInstances,
 		}
-	case "/projects/" + testProject + "/global/instanceTemplates/" + testTemplate:
+	case "/projects/" + testProject + "/global/instanceTemplates/" + testTemplate,
+		"/projects/" + testProject + "/regions/" + testRegion + "/instanceTemplates/" + testTemplate:
 		response = f.instanceTemplate
 	default:
 		http.Error(w, "unexpected request "+r.URL.Path, http.StatusNotFound)
@@ -283,6 +284,13 @@ func TestVerifyToken(t *testing.T) {
 			expectedError: "error fetching GCE managed instance group",
 		},
 		{
+			name: "same-named instance template in another project",
+			setup: func(fake *fakeComputeAPI) {
+				fake.managedInstances[0].Version.InstanceTemplate = "https://www.googleapis.com/compute/v1/projects/other/global/instanceTemplates/" + testTemplate
+			},
+			expectedError: "unexpected instance template reference",
+		},
+		{
 			name: "instance template belongs to another cluster",
 			setup: func(fake *fakeComputeAPI) {
 				fake.instanceTemplate.Properties.Metadata.Items[0].Value = ptr.To("other.example.com")
@@ -316,6 +324,17 @@ func TestVerifyToken(t *testing.T) {
 				t.Errorf("expected InstanceGroupName %q, got %q", tc.expectedGroupName, result.InstanceGroupName)
 			}
 		})
+	}
+}
+
+func TestVerifyTokenRegionalTemplate(t *testing.T) {
+	fake := defaultFakeComputeAPI(t)
+	path := "/projects/" + testProject + "/regions/" + testRegion + "/instanceTemplates/" + testTemplate
+	fake.managedInstances[0].Version.InstanceTemplate = "https://www.googleapis.com/compute/v1" + path
+	verifier := newTestVerifier(t, fake)
+	runVerify(t, verifier, fake.signingKey, "")
+	if got := fake.requests[len(fake.requests)-1]; got != path {
+		t.Errorf("looked up %q rather than the member's regional template %q", got, path)
 	}
 }
 

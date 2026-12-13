@@ -381,6 +381,62 @@ func TestBareMetalVerifierDenials(t *testing.T) {
 			wantErr:            "not pinned for bootstrap",
 			expectNoAPILookups: true,
 		},
+		{
+			name: "non-bare-metal machine type c3-standard-192 rejected",
+			mutateFake: func(f *fakeBMComputeAPI) {
+				f.instance.MachineType = "https://www.googleapis.com/compute/v1/projects/" + testProject + "/zones/" + testBMZone + "/machineTypes/c3-standard-192"
+			},
+			wantErr: "not a supported GCE bare-metal type",
+		},
+		{
+			name: "non-bare-metal machine type c4-standard-288 rejected",
+			mutateFake: func(f *fakeBMComputeAPI) {
+				f.instance.MachineType = "https://www.googleapis.com/compute/v1/projects/" + testProject + "/zones/" + testBMZone + "/machineTypes/c4-standard-288"
+			},
+			wantErr: "not a supported GCE bare-metal type",
+		},
+		{
+			name: "recreated VM with same name but different numeric ID rejected",
+			mutateFake: func(f *fakeBMComputeAPI) {
+				f.instance.Id = 5555555555555555555
+			},
+			wantErr: "instance ID does not match pinned value",
+		},
+		{
+			name: "instance name mismatch rejected",
+			mutateFake: func(f *fakeBMComputeAPI) {
+				f.instance.Name = "different-name"
+			},
+			wantErr: "instance name does not match token",
+		},
+		{
+			name: "instance zone mismatch rejected",
+			mutateFake: func(f *fakeBMComputeAPI) {
+				f.instance.Zone = "https://www.googleapis.com/compute/v1/projects/" + testProject + "/zones/us-central1-a"
+			},
+			wantErr: "instance zone does not match pinned zone",
+		},
+		{
+			name: "instance selfLink project mismatch rejected",
+			mutateFake: func(f *fakeBMComputeAPI) {
+				f.instance.SelfLink = "https://www.googleapis.com/compute/v1/projects/other-project/zones/" + testBMZone + "/instances/" + testBMInstance
+			},
+			wantErr: "instance selfLink project",
+		},
+		{
+			name: "terminated instance rejected",
+			mutateFake: func(f *fakeBMComputeAPI) {
+				f.instance.Status = "TERMINATED"
+			},
+			wantErr: "expected RUNNING",
+		},
+		{
+			name: "CAPI-labeled instance rejected",
+			mutateFake: func(f *fakeBMComputeAPI) {
+				f.instance.Labels = map[string]string{nodeidentitygce.LabelKeyCAPIRoleName: "node"}
+			},
+			wantErr: "does not support CAPI instances",
+		},
 	}
 
 	for _, tc := range tests {

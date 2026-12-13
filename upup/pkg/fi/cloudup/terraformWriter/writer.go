@@ -17,9 +17,11 @@ limitations under the License.
 package terraformWriter
 
 import (
+	"cmp"
 	"fmt"
 	"path"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +36,8 @@ type TerraformWriter struct {
 	dataSources []*terraformDataSource
 	// resources is a list of TF items that should be created
 	resources []*terraformResource
+	// removedResources is a list of TF resources to forget from state without destroying
+	removedResources []RemovedResource
 	// outputs is a list of our TF output variables
 	outputs map[string]*terraformOutputVariable
 
@@ -65,6 +69,11 @@ type terraformResource struct {
 	ResourceType string
 	ResourceName string
 	Item         interface{}
+}
+
+type RemovedResource struct {
+	ResourceType string
+	ResourceName string
 }
 
 type terraformOutputVariable struct {
@@ -171,6 +180,20 @@ func (t *TerraformWriter) RenderResource(resourceType string, resourceName strin
 	return nil
 }
 
+// RenderRemovedResource records a Terraform removed block with lifecycle { destroy = false }
+// so an existing resource address is forgotten from state without destroying the remote object.
+func (t *TerraformWriter) RenderRemovedResource(resourceType string, resourceName string) error {
+	t.mutex.Lock()
+	defer t.mutex.Unlock()
+
+	t.removedResources = append(t.removedResources, RemovedResource{
+		ResourceType: resourceType,
+		ResourceName: resourceName,
+	})
+
+	return nil
+}
+
 func (t *TerraformWriter) AddOutputVariable(key string, literal *Literal) error {
 	v := &terraformOutputVariable{
 		Key:   key,
@@ -249,6 +272,23 @@ func (t *TerraformWriter) GetResourcesByType() (map[string]map[string]interface{
 	}
 
 	return resourcesByType, nil
+}
+
+func (t *TerraformWriter) GetRemovedResources() ([]RemovedResource, error) {
+	removed := make([]RemovedResource, 0, len(t.removedResources))
+	for _, res := range t.removedResources {
+		removed = append(removed, RemovedResource{
+			ResourceType: res.ResourceType,
+			ResourceName: sanitizeName(res.ResourceName),
+		})
+	}
+	slices.SortFunc(removed, func(a, b RemovedResource) int {
+		if c := cmp.Compare(a.ResourceType, b.ResourceType); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ResourceName, b.ResourceName)
+	})
+	return slices.Compact(removed), nil
 }
 
 func (t *TerraformWriter) GetOutputs() (map[string]OutputValue, error) {

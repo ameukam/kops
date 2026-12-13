@@ -16,7 +16,9 @@ limitations under the License.
 
 package gcetpm
 
-import "testing"
+import (
+	"testing"
+)
 
 func TestTPMVerifierOptionsIsZoneAllowed(t *testing.T) {
 	tests := []struct {
@@ -241,5 +243,54 @@ func TestTPMVerifierOptionsIsInstanceGroupAllowed(t *testing.T) {
 				t.Errorf("IsInstanceGroupAllowed(%q, %q) = %v, want %v", tc.ig, tc.zone, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestIsSupportedBareMetalMachineType(t *testing.T) {
+	tests := []struct {
+		machineType string
+		want        bool
+	}{
+		{"c3-highmem-192-metal", true},
+		{"c4-standard-288-metal", true},
+		{"https://www.googleapis.com/compute/v1/projects/p/zones/us-central1-a/machineTypes/c3-highmem-192-metal", true},
+		{"projects/123456/machineTypes/c4-standard-288-metal", true},
+		{"c3-highmem-192", false},
+		{"c4-standard-288", false},
+		{"c3-standard-192-metal", false},
+		{"c3-highmem-192-metal-custom", false},
+		{"n2-standard-4", false},
+		{"c3-highmem-192-metal/", false},
+		{"", false},
+	}
+
+	for _, tc := range tests {
+		if got := IsSupportedBareMetalMachineType(tc.machineType); got != tc.want {
+			t.Errorf("IsSupportedBareMetalMachineType(%q) = %v, want %v", tc.machineType, got, tc.want)
+		}
+	}
+}
+
+func TestIsCanonicalNumericInstanceID(t *testing.T) {
+	tests := []struct {
+		id   string
+		want bool
+	}{
+		{"1", true},
+		{"1234567890123456789", true},
+		{"18446744073709551615", true},
+		{"", false},
+		{"0", false},
+		{"012345", false},
+		{"-123", false},
+		{"123abc", false},
+		{"123 456", false},
+		{"18446744073709551616", false},
+	}
+
+	for _, tc := range tests {
+		if got := IsCanonicalNumericInstanceID(tc.id); got != tc.want {
+			t.Errorf("IsCanonicalNumericInstanceID(%q) = %v, want %v", tc.id, got, tc.want)
+		}
 	}
 }

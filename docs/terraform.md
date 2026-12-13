@@ -11,6 +11,8 @@ Note that if you modify the Terraform files that kOps spits out, it will overrid
 ### Terraform Version Compatibility
 | kOps Version    | Terraform Version | Feature Flag Notes |
 |-----------------|-------------------|--------------------|
+| >= 1.38         | >= 1.7              | Only for GCE clusters with kOps-managed service accounts, whose output contains a `removed` block |
+| >= 1.22         | >= 0.15             | |
 | >= 1.19         | >= 0.12.26, >= 0.13 | HCL2 supported by default <br>`KOPS_FEATURE_FLAGS=Terraform-0.12` is now deprecated |
 | >= 1.18         | >= 0.12             | HCL2 supported by default |
 | >= 1.18         | < 0.12              | `KOPS_FEATURE_FLAGS=-Terraform-0.12` |

@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -135,6 +136,19 @@ func (c *NodeupModelContext) Init() error {
 
 func (c *NodeupModelContext) APIInternalName() string {
 	return "api.internal." + c.NodeupConfig.ClusterName
+}
+
+// hostsEtcdCluster reports whether this instance hosts the named etcd cluster locally.
+// When EtcdClusterNames is unset (for example in test fixtures that only populate
+// EtcdManifests), HostsEtcd applies to every store.
+func (c *NodeupModelContext) hostsEtcdCluster(name string) bool {
+	if !c.HostsEtcd {
+		return false
+	}
+	if len(c.NodeupConfig.EtcdClusterNames) == 0 {
+		return true
+	}
+	return slices.Contains(c.NodeupConfig.EtcdClusterNames, name)
 }
 
 func (c *NodeupModelContext) IsIPv6Only() bool {

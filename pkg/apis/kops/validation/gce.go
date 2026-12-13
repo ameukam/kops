@@ -18,6 +18,7 @@ package validation
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"k8s.io/kops/pkg/apis/kops"
 	"k8s.io/kops/upup/pkg/fi"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gce"
+	gcetpm "k8s.io/kops/upup/pkg/fi/cloudup/gce/tpm"
 	"k8s.io/kops/util/pkg/architectures"
 )
 
@@ -138,6 +140,12 @@ func gceValidateCluster(c *kops.Cluster) field.ErrorList {
 		}
 	}
 
+	if provider := c.Spec.CloudProvider.GCE; provider != nil && provider.BareMetalBootstrap != nil {
+		allErrs = append(allErrs, validateGCEBareMetalBootstrap(
+			provider.BareMetalBootstrap, fieldSpec.Child("cloudProvider", "gce", "bareMetalBootstrap"),
+		)...)
+	}
+
 	for i, etcdCluster := range c.Spec.EtcdClusters {
 		for j, member := range etcdCluster.Members {
 			if fi.ValueOf(member.VolumeType) == "hyperdisk-extreme" && member.VolumeThroughput != nil {
@@ -228,6 +236,69 @@ func gceValidateInstanceGroupSpec(ig *kops.InstanceGroup, fldPath *field.Path) f
 			allErrs = append(allErrs, field.Invalid(nestedPath, true, fmt.Sprintf("nested virtualization is not supported on AMD machine type %q; only N4D supports nested virtualization among AMD series", ig.Spec.MachineType)))
 		case gceIsIneligibleNestedMemorySeries(mt.series):
 			allErrs = append(allErrs, field.Invalid(nestedPath, true, fmt.Sprintf("nested virtualization is not supported on memory-optimized machine type %q", ig.Spec.MachineType)))
+		}
+	}
+
+	return allErrs
+}
+
+type gceBareMetalPinKey struct {
+	zone       string
+	instanceID string
+}
+
+func validateGCEBareMetalBootstrap(spec *kops.GCEBareMetalBootstrapSpec, fldPath *field.Path) field.ErrorList {
+	allErrs := field.ErrorList{}
+	if spec == nil {
+		return allErrs
+	}
+
+	if spec.Enabled == nil && (spec.PrivateKeyPath != "" || len(spec.Instances) > 0) {
+		allErrs = append(allErrs, field.Required(fldPath.Child("enabled"), "enabled must be explicitly set when configuring bareMetalBootstrap"))
+	}
+
+	if spec.PrivateKeyPath != "" {
+		p := spec.PrivateKeyPath
+		if !filepath.IsAbs(p) || filepath.Clean(p) != p || strings.HasSuffix(p, "/") || strings.ContainsAny(p, "\x00 \t\r\n") {
+			allErrs = append(allErrs, field.Invalid(fldPath.Child("privateKeyPath"), p, "privateKeyPath must be a clean absolute file path"))
+		}
+	}
+
+	seen := make(map[gceBareMetalPinKey]bool, len(spec.Instances))
+	for i, inst := range spec.Instances {
+		instPath := fldPath.Child("instances").Index(i)
+
+		if inst.InstanceID == "" {
+			allErrs = append(allErrs, field.Required(instPath.Child("instanceID"), "instanceID is required"))
+		} else if !gcetpm.IsCanonicalNumericInstanceID(inst.InstanceID) {
+			allErrs = append(allErrs, field.Invalid(instPath.Child("instanceID"), inst.InstanceID, "instanceID must be a canonical positive numeric GCE instance ID"))
+		}
+
+		if inst.Zone == "" {
+			allErrs = append(allErrs, field.Required(instPath.Child("zone"), "zone is required"))
+		} else if !gce.IsValidZone(inst.Zone) {
+			allErrs = append(allErrs, field.Invalid(instPath.Child("zone"), inst.Zone, "zone must be a valid GCE zone name"))
+		}
+
+		if inst.Zone != "" && inst.InstanceID != "" {
+			key := gceBareMetalPinKey{zone: inst.Zone, instanceID: inst.InstanceID}
+			if seen[key] {
+				allErrs = append(allErrs, field.Duplicate(instPath, fmt.Sprintf("%s/%s", inst.Zone, inst.InstanceID)))
+			}
+			seen[key] = true
+		}
+
+		if inst.InstanceGroup == "" {
+			allErrs = append(allErrs, field.Required(instPath.Child("instanceGroup"), "instanceGroup is required"))
+		} else {
+			allErrs = append(allErrs, ValidateInstanceGroupName(inst.InstanceGroup, instPath.Child("instanceGroup"))...)
+		}
+
+		if strings.TrimSpace(inst.PublicKey) == "" {
+			allErrs = append(allErrs, field.Required(instPath.Child("publicKey"), "publicKey is required"))
+		} else if _, err := gcetpm.ParseAndValidateBareMetalPublicKey(inst.PublicKey); err != nil {
+			// Redact the raw value so an accidentally pasted private key is never echoed in errors.
+			allErrs = append(allErrs, field.Invalid(instPath.Child("publicKey"), "<redacted>", err.Error()))
 		}
 	}
 

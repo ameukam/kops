@@ -17,6 +17,7 @@ limitations under the License.
 package gcemodel
 
 import (
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -179,6 +180,27 @@ func etcdMembersForIGs(igs ...*kops.InstanceGroup) []kops.EtcdMemberSpec {
 		})
 	}
 	return members
+}
+
+func TestSplitEtcdLoadBalancerRejectsMissingBackend(t *testing.T) {
+	cluster := testutils.BuildMinimalClusterGCE("unroutable.example.com", "testproject")
+	cluster.Spec.API.LoadBalancer = &kops.LoadBalancerAccessSpec{Type: kops.LoadBalancerTypeInternal}
+	etcd := newInstanceGroup("etcd", kops.InstanceGroupRoleEtcd)
+	groups := []*kops.InstanceGroup{newInstanceGroup("api", kops.InstanceGroupRoleAPIServer), etcd}
+	cluster.Spec.EtcdClusters = []kops.EtcdClusterSpec{
+		{Name: "main", Members: etcdMembersForIGs(etcd)},
+		{Name: "leases", Members: []kops.EtcdMemberSpec{{InstanceGroup: new("absent")}}},
+	}
+	b := &APILoadBalancerBuilder{GCEModelContext: &GCEModelContext{
+		KopsModelContext: &model.KopsModelContext{
+			IAMModelContext:   iam.IAMModelContext{Cluster: cluster},
+			AllInstanceGroups: groups,
+			InstanceGroups:    groups,
+		},
+	}}
+	if err := b.Build(&fi.CloudupModelBuilderContext{Tasks: make(map[string]fi.CloudupTask)}); err == nil || !strings.Contains(err.Error(), `"leases"`) {
+		t.Errorf("expected a missing leases backend error, got %v", err)
+	}
 }
 
 func TestInternalLoadBalancerExternalWorkerGlobalAccess(t *testing.T) {

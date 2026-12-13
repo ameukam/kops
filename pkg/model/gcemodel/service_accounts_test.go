@@ -114,6 +114,43 @@ func TestServiceAccountsExplicitServiceAccount(t *testing.T) {
 	}
 }
 
+func TestServiceAccountsExternalProjectIAM(t *testing.T) {
+	cluster := testutils.BuildMinimalClusterGCE("minimal-gce.example.com", "testproject")
+	cluster.Spec.CloudProvider.GCE.ExternalProjectIAM = true
+	instanceGroups := []*kops.InstanceGroup{
+		newInstanceGroup("control-plane", kops.InstanceGroupRoleControlPlane),
+		newInstanceGroup("nodes", kops.InstanceGroupRoleNode),
+	}
+
+	b := &ServiceAccountsBuilder{
+		GCEModelContext: &GCEModelContext{
+			ProjectID: "testproject",
+			KopsModelContext: &model.KopsModelContext{
+				IAMModelContext:   iam.IAMModelContext{Cluster: cluster},
+				AllInstanceGroups: instanceGroups,
+				InstanceGroups:    instanceGroups,
+			},
+		},
+		Lifecycle: fi.LifecycleSync,
+	}
+	c := &fi.CloudupModelBuilderContext{Tasks: make(map[string]fi.CloudupTask)}
+	if err := b.Build(c); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if _, ok := c.Tasks["ServiceAccount/control-plane"].(*gcetasks.ServiceAccount); !ok {
+		t.Errorf("expected ServiceAccount/control-plane task; got tasks: %v", keys(c.Tasks))
+	}
+	if _, ok := c.Tasks["ServiceAccount/node"].(*gcetasks.ServiceAccount); !ok {
+		t.Errorf("expected ServiceAccount/node task; got tasks: %v", keys(c.Tasks))
+	}
+	for k, task := range c.Tasks {
+		if _, isBinding := task.(*gcetasks.ProjectIAMBinding); isBinding {
+			t.Errorf("unexpected ProjectIAMBinding task %q when project IAM is external", k)
+		}
+	}
+}
+
 func keys(tasks map[string]fi.CloudupTask) []string {
 	var out []string
 	for k := range tasks {

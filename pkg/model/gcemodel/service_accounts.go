@@ -35,10 +35,11 @@ var _ fi.CloudupModelBuilder = &ServiceAccountsBuilder{}
 func (b *ServiceAccountsBuilder) Build(c *fi.CloudupModelBuilderContext) error {
 	if b.Cluster.Spec.CloudProvider.GCE.ServiceAccount != "" {
 		serviceAccount := &gcetasks.ServiceAccount{
-			Name:      new("shared"),
-			Email:     &b.Cluster.Spec.CloudProvider.GCE.ServiceAccount,
-			Shared:    new(true),
-			Lifecycle: b.Lifecycle,
+			Name:               new("shared"),
+			Email:              &b.Cluster.Spec.CloudProvider.GCE.ServiceAccount,
+			Shared:             new(true),
+			Lifecycle:          b.Lifecycle,
+			ExternalProjectIAM: new(true),
 		}
 		c.AddTask(serviceAccount)
 
@@ -98,16 +99,19 @@ func (b *ServiceAccountsBuilder) Build(c *fi.CloudupModelBuilderContext) error {
 }
 
 func (b *ServiceAccountsBuilder) addInstanceGroupServiceAccountPermissions(c *fi.CloudupModelBuilderContext, serviceAccount *gcetasks.ServiceAccount, role kops.InstanceGroupRole) error {
-
 	// Ideally we would use a custom role here, but the deletion of a custom role takes 7 days,
 	// which means we can't easily recycle cluster names.
 	// If we can find a solution, we can easily switch to a custom role.
 
 	switch role {
 	case kops.InstanceGroupRoleControlPlane:
+		if b.Cluster.Spec.CloudProvider.GCE.ExternalProjectIAM {
+			serviceAccount.ExternalProjectIAM = new(true)
+			return nil
+		}
 		// We reuse the GKE role
 		c.AddTask(&gcetasks.ProjectIAMBinding{
-			Name:      new("serviceaccount-control-plane"),
+			Name:      new(gcetasks.ControlPlaneIAMBinding),
 			Lifecycle: b.Lifecycle,
 
 			Project:              new(b.ProjectID),

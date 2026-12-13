@@ -28,6 +28,12 @@ const (
 	// EtcdMain is the service where K8s main etcd listens.
 	EtcdMain WellKnownService = "etcd-main"
 
+	// EtcdEvents is the service where K8s events etcd listens.
+	EtcdEvents WellKnownService = "etcd-events"
+
+	// EtcdLeases is the service where K8s leases etcd listens.
+	EtcdLeases WellKnownService = "etcd-leases"
+
 	// EtcdCilium is the service where Cilium etcd listens.
 	EtcdCilium WellKnownService = "etcd-cilium"
 )

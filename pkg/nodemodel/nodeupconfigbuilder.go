@@ -32,6 +32,7 @@ import (
 	kopsmodel "k8s.io/kops/pkg/apis/kops/model"
 	"k8s.io/kops/pkg/apis/nodeup"
 	"k8s.io/kops/pkg/assets"
+	"k8s.io/kops/pkg/collections"
 	"k8s.io/kops/pkg/model"
 	"k8s.io/kops/pkg/nodelabels"
 	"k8s.io/kops/pkg/wellknownports"
@@ -373,9 +374,31 @@ func (n *nodeUpConfigBuilder) BuildConfig(ig *kops.InstanceGroup, wellKnownAddre
 		}
 	}
 
-	// Bake Etcd LB IPs into /etc/hosts if etcd is not local and there is an API Server.
-	if role.HasAPIServer() {
-		if len(wellKnownAddresses[wellknownservices.EtcdMain]) > 0 {
+	// Bake Etcd LB IPs into /etc/hosts if at least one etcd store is remote from this API server.
+	if needsRemoteEtcd(cluster, ig, hostedEtcdClusters) {
+		if len(wellKnownAddresses[wellknownservices.EtcdEvents]) > 0 || len(wellKnownAddresses[wellknownservices.EtcdLeases]) > 0 {
+			etcdStoreServices := []struct {
+				name    string
+				service wellknownservices.WellKnownService
+			}{
+				{name: "main", service: wellknownservices.EtcdMain},
+				{name: "events", service: wellknownservices.EtcdEvents},
+				{name: "leases", service: wellknownservices.EtcdLeases},
+			}
+			for _, store := range etcdStoreServices {
+				addrs := wellKnownAddresses[store.service]
+				if len(addrs) == 0 {
+					continue
+				}
+				if len(addrs) > 1 {
+					return nil, nil, fmt.Errorf("we currently do not support multiple Etcd %s IPs", store.name)
+				}
+				if bootConfig.EtcdClusterIPs == nil {
+					bootConfig.EtcdClusterIPs = map[string][]string{}
+				}
+				bootConfig.EtcdClusterIPs[store.name] = addrs
+			}
+		} else if len(wellKnownAddresses[wellknownservices.EtcdMain]) > 0 {
 			if len(wellKnownAddresses[wellknownservices.EtcdMain]) > 1 {
 				return nil, nil, fmt.Errorf("we currently do not support multiple Etcd IPs")
 			}
@@ -448,11 +471,23 @@ func (n *nodeUpConfigBuilder) BuildConfig(ig *kops.InstanceGroup, wellKnownAddre
 	return config, bootConfig, nil
 }
 
-// isEtcdMember reports whether any etcd cluster member is hosted on the named instance group.
-func isEtcdMember(cluster *kops.Cluster, instanceGroupName string) bool {
-	for _, etcdCluster := range cluster.Spec.EtcdClusters {
-		for _, member := range etcdCluster.Members {
-			if fi.ValueOf(member.InstanceGroup) == instanceGroupName {
+// needsRemoteEtcd reports whether ig runs an API server that must reach at least one
+// configured API-server etcd store over the network.
+func needsRemoteEtcd(cluster *kops.Cluster, ig *kops.InstanceGroup, hostedEtcdClusters []kops.EtcdClusterSpec) bool {
+	if !ig.RunsAPIServer() {
+		return false
+	}
+	if len(hostedEtcdClusters) == 0 {
+		return true
+	}
+	hosted := collections.NewSet[string]()
+	for _, ec := range hostedEtcdClusters {
+		hosted.Insert(ec.Name)
+	}
+	for _, ec := range cluster.Spec.EtcdClusters {
+		switch ec.Name {
+		case "main", "events", "leases":
+			if !hosted.Has(ec.Name) {
 				return true
 			}
 		}

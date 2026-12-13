@@ -17,6 +17,13 @@ limitations under the License.
 package gcetpm
 
 import (
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"testing"
 )
 
@@ -292,5 +299,72 @@ func TestIsCanonicalNumericInstanceID(t *testing.T) {
 		if got := IsCanonicalNumericInstanceID(tc.id); got != tc.want {
 			t.Errorf("IsCanonicalNumericInstanceID(%q) = %v, want %v", tc.id, got, tc.want)
 		}
+	}
+}
+
+func TestBareMetalKeyValidationAndSignatures(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generating ECDSA key: %v", err)
+	}
+	edPub, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generating Ed25519 key: %v", err)
+	}
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generating RSA key: %v", err)
+	}
+
+	encodePub := func(pub any) string {
+		der, err := x509.MarshalPKIXPublicKey(pub)
+		if err != nil {
+			t.Fatalf("marshaling public key: %v", err)
+		}
+		return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	}
+
+	payload := []byte(`{"clusterName":"test.example.com","instanceID":"12345"}`)
+
+	for _, tc := range []struct {
+		name   string
+		pubPEM string
+		signer interface {
+			Public() any
+		}
+		sign func([]byte) ([]byte, error)
+	}{
+		{
+			name:   "ECDSA P-256",
+			pubPEM: encodePub(&ecKey.PublicKey),
+			sign:   func(p []byte) ([]byte, error) { return SignBareMetalPayload(ecKey, p) },
+		},
+		{
+			name:   "Ed25519",
+			pubPEM: encodePub(edPub),
+			sign:   func(p []byte) ([]byte, error) { return SignBareMetalPayload(edPriv, p) },
+		},
+		{
+			name:   "RSA-2048",
+			pubPEM: encodePub(&rsaKey.PublicKey),
+			sign:   func(p []byte) ([]byte, error) { return SignBareMetalPayload(rsaKey, p) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pub, err := ParseAndValidateBareMetalPublicKey(tc.pubPEM)
+			if err != nil {
+				t.Fatalf("ParseAndValidateBareMetalPublicKey failed: %v", err)
+			}
+			sig, err := tc.sign(payload)
+			if err != nil {
+				t.Fatalf("SignBareMetalPayload failed: %v", err)
+			}
+			if !VerifyBareMetalSignature(pub, payload, sig) {
+				t.Fatalf("VerifyBareMetalSignature returned false for valid signature")
+			}
+			if VerifyBareMetalSignature(pub, append(payload, 'x'), sig) {
+				t.Fatalf("VerifyBareMetalSignature accepted tampered payload")
+			}
+		})
 	}
 }

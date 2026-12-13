@@ -57,7 +57,14 @@ func (t *TerraformTarget) finishHCL2() error {
 
 	t.writeDataSources(buf, dataSourcesByType)
 
-	t.writeTerraform(buf)
+	removedResources, err := t.GetRemovedResources()
+	if err != nil {
+		return err
+	}
+
+	t.writeRemoved(buf, removedResources)
+
+	t.writeTerraform(buf, len(removedResources) > 0)
 
 	t.Files["kubernetes.tf"] = buf.Bytes()
 
@@ -223,9 +230,35 @@ func (t *TerraformTarget) writeDataSources(buf *bytes.Buffer, dataSourcesByType 
 	}
 }
 
-func (t *TerraformTarget) writeTerraform(buf *bytes.Buffer) {
+type terraformRemoved struct {
+	From      *terraformWriter.Literal   `cty:"from"`
+	Lifecycle *terraformRemovedLifecycle `cty:"lifecycle"`
+}
+
+type terraformRemovedLifecycle struct {
+	Destroy bool `cty:"destroy"`
+}
+
+func (t *TerraformTarget) writeRemoved(buf *bytes.Buffer, removedResources []terraformWriter.RemovedResource) {
+	for _, res := range removedResources {
+		toElement(&terraformRemoved{
+			From: terraformWriter.LiteralTokens(res.ResourceType, res.ResourceName),
+			Lifecycle: &terraformRemovedLifecycle{
+				Destroy: false,
+			},
+		}).Write(buf, 0, "removed")
+		buf.WriteString("\n")
+	}
+}
+
+func (t *TerraformTarget) writeTerraform(buf *bytes.Buffer, hasRemoved bool) {
 	buf.WriteString("terraform {\n")
-	buf.WriteString("  required_version = \">= 0.15.0\"\n")
+	if hasRemoved {
+		// removed blocks with lifecycle { destroy = false } require Terraform >= 1.7.0.
+		buf.WriteString("  required_version = \">= 1.7.0\"\n")
+	} else {
+		buf.WriteString("  required_version = \">= 0.15.0\"\n")
+	}
 	buf.WriteString("  required_providers {\n")
 
 	providers := make(map[string]bool)

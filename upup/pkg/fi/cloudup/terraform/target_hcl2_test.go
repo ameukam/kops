@@ -21,7 +21,9 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/kops/pkg/apis/kops"
 	"k8s.io/kops/pkg/diff"
+	"k8s.io/kops/upup/pkg/fi"
 	"k8s.io/kops/upup/pkg/fi/cloudup/terraformWriter"
 )
 
@@ -84,4 +86,50 @@ output "key1" {
 			}
 		})
 	}
+}
+
+type stubGCECloud struct {
+	fi.Cloud
+}
+
+func (stubGCECloud) ProviderID() kops.CloudProviderID { return kops.CloudProviderGCE }
+func (stubGCECloud) Region() string                   { return "us-central1" }
+
+func TestWriteRemovedAndRequiredVersion(t *testing.T) {
+	t.Run("without removed blocks keeps required_version 0.15.0", func(t *testing.T) {
+		target := NewTerraformTarget(stubGCECloud{}, "testproject", t.TempDir(), nil)
+		if err := target.Finish(nil); err != nil {
+			t.Fatalf("Finish failed: %v", err)
+		}
+		hcl := string(target.Files["kubernetes.tf"])
+		if !strings.Contains(hcl, `required_version = ">= 0.15.0"`) {
+			t.Errorf("expected required_version >= 0.15.0:\n%s", hcl)
+		}
+		if strings.Contains(hcl, "removed {") {
+			t.Errorf("unexpected removed block:\n%s", hcl)
+		}
+	})
+
+	t.Run("with removed blocks emits sorted deduplicated removed blocks and required_version 1.7.0", func(t *testing.T) {
+		target := NewTerraformTarget(stubGCECloud{}, "testproject", t.TempDir(), nil)
+		if err := target.RenderRemovedResource("google_project_iam_binding", "serviceaccount.control-plane"); err != nil {
+			t.Fatalf("RenderRemovedResource failed: %v", err)
+		}
+		// Duplicate entry should be deduplicated.
+		if err := target.RenderRemovedResource("google_project_iam_binding", "serviceaccount.control-plane"); err != nil {
+			t.Fatalf("RenderRemovedResource duplicate failed: %v", err)
+		}
+		if err := target.Finish(nil); err != nil {
+			t.Fatalf("Finish failed: %v", err)
+		}
+
+		hcl := string(target.Files["kubernetes.tf"])
+		wantBlock := "removed {\n  from = google_project_iam_binding.serviceaccount-control-plane\n  lifecycle {\n    destroy = false\n  }\n}"
+		if strings.Count(hcl, wantBlock) != 1 {
+			t.Errorf("expected exactly one removed block %q, got:\n%s", wantBlock, hcl)
+		}
+		if !strings.Contains(hcl, `required_version = ">= 1.7.0"`) {
+			t.Errorf("expected required_version >= 1.7.0:\n%s", hcl)
+		}
+	})
 }

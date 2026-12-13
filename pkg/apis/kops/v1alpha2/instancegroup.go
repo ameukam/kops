@@ -199,6 +199,8 @@ type InstanceGroupSpec struct {
 	//   'STANDARD': (default) standard provisioning with user controlled run time, no discounts
 	//   'SPOT': heavily discounted, no guaranteed run time.
 	GCPProvisioningModel *string `json:"gcpProvisioningModel,omitempty"`
+	// GCE specifies GCE-specific options for instances in this instance group (GCE only).
+	GCE *GCEInstanceGroupSpec `json:"gce,omitempty"`
 }
 
 // InstanceMetadataOptions defines the EC2 instance metadata service options (AWS Only)
@@ -316,4 +318,16 @@ type LoadBalancerSpec struct {
 type AcceleratorConfig struct {
 	AcceleratorCount int64  `json:"acceleratorCount,omitempty"`
 	AcceleratorType  string `json:"acceleratorType,omitempty"`
+}
+
+// GCEInstanceGroupSpec configures GCE-specific options for an InstanceGroup.
+type GCEInstanceGroupSpec struct {
+	// EnableNestedVirtualization enables nested virtualization on GCE instances.
+	EnableNestedVirtualization *bool `json:"enableNestedVirtualization,omitempty"`
+	// NicType specifies the network interface type for GCE instances.
+	// Valid values: 'GVNIC', 'IDPF', 'VIRTIO_NET'.
+	NicType *string `json:"nicType,omitempty"`
+	// TotalEgressBandwidthTier specifies the per-VM egress bandwidth tier for GCE instances.
+	// Valid values: 'DEFAULT', 'TIER_1'.
+	TotalEgressBandwidthTier *string `json:"totalEgressBandwidthTier,omitempty"`
 }

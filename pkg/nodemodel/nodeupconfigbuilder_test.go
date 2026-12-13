@@ -17,12 +17,26 @@ limitations under the License.
 package nodemodel
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
 	"reflect"
 	"testing"
+	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/kops/pkg/apis/kops"
 	"k8s.io/kops/pkg/apis/nodeup"
+	"k8s.io/kops/pkg/assets"
+	"k8s.io/kops/pkg/model"
+	"k8s.io/kops/pkg/pki"
+	"k8s.io/kops/pkg/testutils"
+	"k8s.io/kops/pkg/wellknownservices"
+	"k8s.io/kops/upup/pkg/fi"
 	"k8s.io/kops/util/pkg/architectures"
+	"k8s.io/kops/util/pkg/vfs"
 )
 
 func TestSelectControlPlaneIPs(t *testing.T) {
@@ -131,4 +145,180 @@ func TestImagesForRoleUnionsCompositeRoles(t *testing.T) {
 	if want := []*nodeup.Image{kubeProxy, apiserver, scheduler}; !reflect.DeepEqual(composite[architectures.ArchitectureAmd64], want) {
 		t.Errorf("composite role: got %v, want %v", composite[architectures.ArchitectureAmd64], want)
 	}
+}
+
+func makeTestKeyset(t *testing.T, cn string) *fi.Keyset {
+	t.Helper()
+	rawKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generating key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: cn},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		IsCA:         true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &rawKey.PublicKey, rawKey)
+	if err != nil {
+		t.Fatalf("creating cert: %v", err)
+	}
+	parsed, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parsing cert: %v", err)
+	}
+	ks, err := fi.NewKeyset(&pki.Certificate{Certificate: parsed, PublicKey: &rawKey.PublicKey}, &pki.PrivateKey{Key: rawKey})
+	if err != nil {
+		t.Fatalf("creating keyset: %v", err)
+	}
+	return ks
+}
+
+func TestBuildConfigSplitEtcd(t *testing.T) {
+	cluster := testutils.BuildMinimalClusterGCE("split-etcd.example.com", "testproject")
+	cluster.Spec.KubernetesVersion = "1.32.0"
+	cluster.Spec.API.LoadBalancer = &kops.LoadBalancerAccessSpec{
+		Type:              kops.LoadBalancerTypePublic,
+		UseForInternalAPI: true,
+	}
+	cluster.Spec.Networking.Topology = &kops.TopologySpec{DNS: kops.DNSTypeNone}
+	cluster.Spec.Networking.Subnets = []kops.ClusterSubnetSpec{
+		{Name: "us-central1", Region: "us-central1", CIDR: "10.0.0.0/20", Type: kops.SubnetTypePrivate},
+	}
+	cluster.Spec.Containerd = &kops.ContainerdConfig{
+		Version: new("2.3.6"),
+		Runc:    &kops.Runc{Version: new("1.5.1")},
+	}
+	cluster.Spec.KubeAPIServer = &kops.KubeAPIServerConfig{}
+	cluster.Spec.KubeControllerManager = &kops.KubeControllerManagerConfig{}
+	cluster.Spec.KubeScheduler = &kops.KubeSchedulerConfig{}
+	cluster.Spec.EtcdClusters = []kops.EtcdClusterSpec{
+		{
+			Name: "main",
+			Members: []kops.EtcdMemberSpec{
+				{Name: "a", InstanceGroup: new("etcd-main-1")},
+				{Name: "b", InstanceGroup: new("etcd-main-2")},
+				{Name: "c", InstanceGroup: new("etcd-main-3")},
+				{Name: "d", InstanceGroup: new("etcd-main-4")},
+				{Name: "e", InstanceGroup: new("etcd-main-5")},
+			},
+		},
+		{
+			Name: "events",
+			Members: []kops.EtcdMemberSpec{
+				{Name: "a", InstanceGroup: new("etcd-aux-1")},
+				{Name: "b", InstanceGroup: new("etcd-aux-2")},
+				{Name: "c", InstanceGroup: new("etcd-aux-3")},
+			},
+		},
+		{
+			Name: "leases",
+			Members: []kops.EtcdMemberSpec{
+				{Name: "a", InstanceGroup: new("etcd-aux-1")},
+				{Name: "b", InstanceGroup: new("etcd-aux-2")},
+				{Name: "c", InstanceGroup: new("etcd-aux-3")},
+			},
+		},
+	}
+
+	etcdMainIG := &kops.InstanceGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: "etcd-main-1"},
+		Spec:       kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleEtcd, Subnets: []string{"us-central1"}},
+	}
+	etcdAuxIG := &kops.InstanceGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: "etcd-aux-1"},
+		Spec:       kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleEtcd, Subnets: []string{"us-central1"}},
+	}
+	apiIG := &kops.InstanceGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: "apiserver-1"},
+		Spec:       kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleAPIServer, Subnets: []string{"us-central1"}},
+	}
+	schedulerIG := &kops.InstanceGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: "scheduler-1"},
+		Spec:       kops.InstanceGroupSpec{Role: "APIServer,Scheduler", Subnets: []string{"us-central1"}},
+	}
+
+	vfs.Context.ResetMemfsContext(true)
+	assetBuilder := assets.NewAssetBuilder(vfs.Context, cluster.Spec.Assets, false)
+	builder, err := NewNodeUpConfigBuilder(cluster, []*kops.InstanceGroup{etcdMainIG, etcdAuxIG, apiIG, schedulerIG}, assetBuilder, "")
+	if err != nil {
+		t.Fatalf("NewNodeUpConfigBuilder failed: %v", err)
+	}
+
+	allKeysets := map[string]*fi.Keyset{
+		fi.CertificateIDCA:        makeTestKeyset(t, "kubernetes-ca"),
+		"apiserver-aggregator-ca": makeTestKeyset(t, "apiserver-aggregator-ca"),
+		"service-account":         makeTestKeyset(t, "service-account"),
+		"etcd-clients-ca":         makeTestKeyset(t, "etcd-clients-ca"),
+		"etcd-manager-ca-main":    makeTestKeyset(t, "etcd-manager-ca-main"),
+		"etcd-peers-ca-main":      makeTestKeyset(t, "etcd-peers-ca-main"),
+		"etcd-manager-ca-events":  makeTestKeyset(t, "etcd-manager-ca-events"),
+		"etcd-peers-ca-events":    makeTestKeyset(t, "etcd-peers-ca-events"),
+		"etcd-manager-ca-leases":  makeTestKeyset(t, "etcd-manager-ca-leases"),
+		"etcd-peers-ca-leases":    makeTestKeyset(t, "etcd-peers-ca-leases"),
+	}
+	keysetsForIG := func(ig *kops.InstanceGroup) map[string]*fi.Keyset {
+		out := map[string]*fi.Keyset{}
+		for _, name := range model.KeypairNamesForInstanceGroup(cluster, ig) {
+			out[name] = allKeysets[name]
+		}
+		return out
+	}
+
+	splitAddrs := model.WellKnownAddresses{
+		wellknownservices.KubeAPIServer: {"10.0.0.10"},
+		wellknownservices.EtcdMain:      {"10.0.0.11"},
+		wellknownservices.EtcdEvents:    {"10.0.0.12"},
+		wellknownservices.EtcdLeases:    {"10.0.0.13"},
+	}
+
+	t.Run("main-only etcd IG gets only main certs and manifests", func(t *testing.T) {
+		cfg, bootCfg, err := builder.BuildConfig(etcdMainIG, splitAddrs, keysetsForIG(etcdMainIG))
+		if err != nil {
+			t.Fatalf("BuildConfig failed: %v", err)
+		}
+		if !reflect.DeepEqual(cfg.EtcdClusterNames, []string{"main"}) {
+			t.Errorf("EtcdClusterNames = %v, want [main]", cfg.EtcdClusterNames)
+		}
+		if want := []string{"memfs://unittest-bucket/split-etcd.example.com/manifests/etcd/main-etcd-main-1.yaml"}; !reflect.DeepEqual(cfg.EtcdManifests, want) {
+			t.Errorf("EtcdManifests = %v, want %v", cfg.EtcdManifests, want)
+		}
+		if _, ok := cfg.CAs["etcd-manager-ca-events"]; ok {
+			t.Errorf("main-only etcd IG must not receive etcd-manager-ca-events")
+		}
+		if _, ok := cfg.CAs["etcd-manager-ca-leases"]; ok {
+			t.Errorf("main-only etcd IG must not receive etcd-manager-ca-leases")
+		}
+		if _, ok := cfg.CAs["etcd-clients-ca"]; !ok {
+			t.Errorf("main-only etcd IG missing shared etcd-clients-ca")
+		}
+		if len(bootCfg.EtcdIPs) != 0 || len(bootCfg.EtcdClusterIPs) != 0 {
+			t.Errorf("etcd IG should not receive remote etcd LB IPs, got EtcdIPs=%v EtcdClusterIPs=%v", bootCfg.EtcdIPs, bootCfg.EtcdClusterIPs)
+		}
+	})
+
+	t.Run("events+leases etcd IG gets only events and leases certs and manifests", func(t *testing.T) {
+		cfg, _, err := builder.BuildConfig(etcdAuxIG, splitAddrs, keysetsForIG(etcdAuxIG))
+		if err != nil {
+			t.Fatalf("BuildConfig failed: %v", err)
+		}
+		if !reflect.DeepEqual(cfg.EtcdClusterNames, []string{"events", "leases"}) {
+			t.Errorf("EtcdClusterNames = %v, want [events leases]", cfg.EtcdClusterNames)
+		}
+		if want := []string{
+			"memfs://unittest-bucket/split-etcd.example.com/manifests/etcd/events-etcd-aux-1.yaml",
+			"memfs://unittest-bucket/split-etcd.example.com/manifests/etcd/leases-etcd-aux-1.yaml",
+		}; !reflect.DeepEqual(cfg.EtcdManifests, want) {
+			t.Errorf("EtcdManifests = %v, want %v", cfg.EtcdManifests, want)
+		}
+		if _, ok := cfg.CAs["etcd-manager-ca-main"]; ok {
+			t.Errorf("aux etcd IG must not receive etcd-manager-ca-main")
+		}
+		for _, wantCA := range []string{"etcd-clients-ca", "etcd-manager-ca-events", "etcd-peers-ca-events", "etcd-manager-ca-leases", "etcd-peers-ca-leases"} {
+			if _, ok := cfg.CAs[wantCA]; !ok {
+				t.Errorf("aux etcd IG missing CA %q", wantCA)
+			}
+		}
+	})
 }

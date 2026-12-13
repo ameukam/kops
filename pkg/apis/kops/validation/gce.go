@@ -17,6 +17,7 @@ limitations under the License.
 package validation
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +26,11 @@ import (
 	"k8s.io/kops/pkg/apis/kops"
 	"k8s.io/kops/upup/pkg/fi"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gce"
+	"k8s.io/kops/util/pkg/architectures"
+)
+
+var (
+	gceValidNicTypes = []string{"GVNIC", "IDPF", "VIRTIO_NET"}
 )
 
 type gceMachineTypeInfo struct {
@@ -65,6 +71,17 @@ func parseGCEMachineType(machineType string) gceMachineTypeInfo {
 	return info
 }
 
+func gceIsGen3OrLaterSeries(series string) bool {
+	switch series {
+	case "c3", "c3d", "h3", "z3", "m3", "a3",
+		"n4", "n4a", "n4d", "c4", "c4a", "c4d", "c4n", "h4d", "m4", "m4n", "z4d", "z4m", "a4", "a4x", "g4", "x4",
+		"x5", "a5x":
+		return true
+	default:
+		return false
+	}
+}
+
 func gceValidateCluster(c *kops.Cluster) field.ErrorList {
 	allErrs := field.ErrorList{}
 
@@ -86,6 +103,44 @@ func gceValidateCluster(c *kops.Cluster) field.ErrorList {
 				} else if *member.VolumeThroughput > 0 {
 					allErrs = append(allErrs, field.Forbidden(throughputPath, "hyperdisk-extreme does not support explicitly provisioned throughput; throughput is derived from provisioned IOPS"))
 				}
+			}
+		}
+	}
+
+	return allErrs
+}
+
+func gceValidateInstanceGroupSpec(ig *kops.InstanceGroup, fldPath *field.Path) field.ErrorList {
+	if ig.Spec.GCE == nil {
+		return nil
+	}
+
+	allErrs := field.ErrorList{}
+	spec := ig.Spec.GCE
+	mt := parseGCEMachineType(ig.Spec.MachineType)
+
+	nicPath := fldPath.Child("nicType")
+	nicErrs := IsValidValue(nicPath, spec.NicType, gceValidNicTypes)
+	allErrs = append(allErrs, nicErrs...)
+
+	if len(nicErrs) == 0 && spec.NicType != nil && mt.series != "" {
+		nicType := *spec.NicType
+		switch nicType {
+		case "IDPF":
+			if !mt.isMetal {
+				allErrs = append(allErrs, field.Invalid(nicPath, nicType, fmt.Sprintf("IDPF is only supported on bare metal machine types, not %q", ig.Spec.MachineType)))
+			}
+		case "GVNIC":
+			if mt.isMetal {
+				allErrs = append(allErrs, field.Invalid(nicPath, nicType, fmt.Sprintf("GVNIC is not supported on bare metal machine type %q; use IDPF", ig.Spec.MachineType)))
+			}
+		case "VIRTIO_NET":
+			if mt.isMetal {
+				allErrs = append(allErrs, field.Invalid(nicPath, nicType, fmt.Sprintf("VIRTIO_NET is not supported on bare metal machine type %q; use IDPF", ig.Spec.MachineType)))
+			} else if gce.MachineTypeArchitecture(mt.name) == architectures.ArchitectureArm64 {
+				allErrs = append(allErrs, field.Invalid(nicPath, nicType, fmt.Sprintf("VIRTIO_NET is not supported on Arm machine type %q; use GVNIC", ig.Spec.MachineType)))
+			} else if gceIsGen3OrLaterSeries(mt.series) {
+				allErrs = append(allErrs, field.Invalid(nicPath, nicType, fmt.Sprintf("VIRTIO_NET is not supported on machine type %q; use GVNIC", ig.Spec.MachineType)))
 			}
 		}
 	}

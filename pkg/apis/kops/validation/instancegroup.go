@@ -201,6 +201,10 @@ func ValidateInstanceGroup(g *kops.InstanceGroup, cloud fi.Cloud, strict bool) f
 		allErrs = append(allErrs, validateIGCloudLabels(g, field.NewPath("spec", "cloudLabels"))...)
 	}
 
+	if g.Spec.GCE != nil {
+		allErrs = append(allErrs, gceValidateInstanceGroupSpec(g, field.NewPath("spec", "gce"))...)
+	}
+
 	if cloud != nil {
 		switch cloud.ProviderID() {
 		case kops.CloudProviderAWS:
@@ -445,6 +449,8 @@ func CrossValidateInstanceGroup(g *kops.InstanceGroup, cluster *kops.Cluster, cl
 		if len(g.Spec.AdditionalUserData) > 0 && gce.UseStartupScript(cluster.Spec.CloudProvider.GCE, g) {
 			allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "additionalUserData"), "additionalUserData requires cloud-init (user-data) and cannot be used when GCE useStartupScript is set to true"))
 		}
+	} else if g.Spec.GCE != nil {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "gce"), "gce configuration is only supported on GCE"))
 	}
 
 	if cluster.GetCloudProvider() == kops.CloudProviderAzure && g.Spec.RootVolume != nil && g.Spec.RootVolume.Type != nil {

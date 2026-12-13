@@ -19,6 +19,7 @@ package validation
 import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/kops/pkg/apis/kops"
+	"k8s.io/kops/upup/pkg/fi"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gce"
 )
 
@@ -31,6 +32,19 @@ func gceValidateCluster(c *kops.Cluster) field.ErrorList {
 		f := fieldSpec.Child("networking", "subnets").Index(i)
 		if subnet.Zone != "" {
 			allErrs = append(allErrs, field.Invalid(f.Child("zone"), subnet.Zone, "zones should not be specified for GCE subnets, as GCE subnets are regional"))
+		}
+	}
+
+	for i, etcdCluster := range c.Spec.EtcdClusters {
+		for j, member := range etcdCluster.Members {
+			if fi.ValueOf(member.VolumeType) == "hyperdisk-extreme" && member.VolumeThroughput != nil {
+				throughputPath := fieldSpec.Child("etcdClusters").Index(i).Child("etcdMembers").Index(j).Child("volumeThroughput")
+				if *member.VolumeThroughput < 0 {
+					allErrs = append(allErrs, field.Invalid(throughputPath, *member.VolumeThroughput, "volumeThroughput must not be negative"))
+				} else if *member.VolumeThroughput > 0 {
+					allErrs = append(allErrs, field.Forbidden(throughputPath, "hyperdisk-extreme does not support explicitly provisioned throughput; throughput is derived from provisioned IOPS"))
+				}
+			}
 		}
 	}
 

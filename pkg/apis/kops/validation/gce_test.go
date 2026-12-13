@@ -101,6 +101,18 @@ func TestGCEValidateInstanceGroupSpec(t *testing.T) {
 			expectedErrors: []string{unsupportedNic},
 		},
 		{
+			name:           "invalid totalEgressBandwidthTier empty string",
+			machineType:    "c4-standard-48",
+			gceSpec:        &kops.GCEInstanceGroupSpec{TotalEgressBandwidthTier: new("")},
+			expectedErrors: []string{unsupportedTier},
+		},
+		{
+			name:           "invalid totalEgressBandwidthTier unknown value",
+			machineType:    "c4-standard-48",
+			gceSpec:        &kops.GCEInstanceGroupSpec{TotalEgressBandwidthTier: new("TIER_2")},
+			expectedErrors: []string{unsupportedTier},
+		},
+		{
 			name:        "GVNIC allowed on gen4 x86 VM",
 			machineType: "n4-standard-4",
 			gceSpec:     &kops.GCEInstanceGroupSpec{NicType: new("GVNIC")},
@@ -170,6 +182,68 @@ func TestGCEValidateInstanceGroupSpec(t *testing.T) {
 			machineType:    "c3-standard-192-metal",
 			gceSpec:        &kops.GCEInstanceGroupSpec{NicType: new("VIRTIO_NET")},
 			expectedErrors: []string{invalidNic},
+		},
+		{
+			name:        "DEFAULT bandwidth tier allowed on e2",
+			machineType: "e2-medium",
+			gceSpec:     &kops.GCEInstanceGroupSpec{TotalEgressBandwidthTier: new("DEFAULT")},
+		},
+		{
+			name:        "TIER_1 allowed on n2-standard-32 with GVNIC",
+			machineType: "n2-standard-32",
+			gceSpec: &kops.GCEInstanceGroupSpec{
+				NicType:                  new("GVNIC"),
+				TotalEgressBandwidthTier: new("TIER_1"),
+			},
+		},
+		{
+			name:        "TIER_1 allowed on n2 custom 32 vCPUs with GVNIC",
+			machineType: "n2-custom-32-131072",
+			gceSpec: &kops.GCEInstanceGroupSpec{
+				NicType:                  new("GVNIC"),
+				TotalEgressBandwidthTier: new("TIER_1"),
+			},
+		},
+		{
+			name:        "TIER_1 allowed on n2d custom 48 vCPUs with GVNIC",
+			machineType: "n2d-custom-48-196608",
+			gceSpec: &kops.GCEInstanceGroupSpec{
+				NicType:                  new("GVNIC"),
+				TotalEgressBandwidthTier: new("TIER_1"),
+			},
+		},
+		{
+			name:           "TIER_1 on gen2 requires explicit GVNIC",
+			machineType:    "n2-standard-32",
+			gceSpec:        &kops.GCEInstanceGroupSpec{TotalEgressBandwidthTier: new("TIER_1")},
+			expectedErrors: []string{invalidTier},
+		},
+		{
+			name:        "TIER_1 rejected with VIRTIO_NET",
+			machineType: "n2-standard-32",
+			gceSpec: &kops.GCEInstanceGroupSpec{
+				NicType:                  new("VIRTIO_NET"),
+				TotalEgressBandwidthTier: new("TIER_1"),
+			},
+			expectedErrors: []string{invalidTier},
+		},
+		{
+			name:        "TIER_1 rejected below n2 vCPU minimum",
+			machineType: "n2-standard-16",
+			gceSpec: &kops.GCEInstanceGroupSpec{
+				NicType:                  new("GVNIC"),
+				TotalEgressBandwidthTier: new("TIER_1"),
+			},
+			expectedErrors: []string{invalidTier},
+		},
+		{
+			name:        "TIER_1 rejected below n2d vCPU minimum",
+			machineType: "n2d-standard-32",
+			gceSpec: &kops.GCEInstanceGroupSpec{
+				NicType:                  new("GVNIC"),
+				TotalEgressBandwidthTier: new("TIER_1"),
+			},
+			expectedErrors: []string{invalidTier},
 		},
 	}
 

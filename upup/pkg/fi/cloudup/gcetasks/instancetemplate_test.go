@@ -20,9 +20,11 @@ import (
 	"cmp"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	compute "google.golang.org/api/compute/v1"
 	gcemock "k8s.io/kops/cloudmock/gce"
 	"k8s.io/kops/upup/pkg/fi"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gce"
@@ -180,6 +182,78 @@ func TestInstanceTemplateSubnetRegion(t *testing.T) {
 		hclNil := extractTemplateBlock(renderHCL(nil))
 		if strings.Contains(hclNil, "region") {
 			t.Errorf("expected nil-region template HCL to omit region, got:\n%s", hclNil)
+		}
+	})
+}
+
+func TestInstanceTemplateGCEOptionsAndAliasIPRanges(t *testing.T) {
+	newTemplate := func() *InstanceTemplate {
+		return &InstanceTemplate{
+			Name:              new("nodes"),
+			NamePrefix:        new("nodes"),
+			Lifecycle:         fi.LifecycleSync,
+			Network:           &Network{Name: new("default")},
+			Subnet:            &Subnet{Name: new("sn-central"), Region: new("us-central1")},
+			MachineType:       new("c3-standard-44"),
+			BootDiskImage:     new("ubuntu-os-cloud/ubuntu-2404-noble-amd64-v20240423"),
+			BootDiskSizeGB:    new(int64(64)),
+			BootDiskType:      new("hyperdisk-balanced"),
+			CanIPForward:      new(false),
+			HasExternalIP:     new(false),
+			StackType:         new("IPV4_ONLY"),
+			Tags:              []string{"k8s-node"},
+			Scopes:            []string{"compute-rw"},
+			ServiceAccounts:   []*ServiceAccount{{Email: new("default"), Shared: new(true)}},
+			GuestAccelerators: []AcceleratorConfig{},
+		}
+	}
+
+	t.Run("mapToGCE", func(t *testing.T) {
+		defTmpl := newTemplate()
+		gotDefault, err := defTmpl.mapToGCE("test-project", "us-central1")
+		if err != nil {
+			t.Fatalf("mapToGCE default error: %v", err)
+		}
+		if gotDefault.Properties.AdvancedMachineFeatures != nil {
+			t.Errorf("expected nil AdvancedMachineFeatures by default, got %+v", gotDefault.Properties.AdvancedMachineFeatures)
+		}
+		if gotDefault.Properties.NetworkPerformanceConfig != nil {
+			t.Errorf("expected nil NetworkPerformanceConfig by default, got %+v", gotDefault.Properties.NetworkPerformanceConfig)
+		}
+		if gotDefault.Properties.NetworkInterfaces[0].NicType != "" {
+			t.Errorf("expected empty NicType by default, got %q", gotDefault.Properties.NetworkInterfaces[0].NicType)
+		}
+		if len(gotDefault.Properties.NetworkInterfaces[0].AliasIpRanges) != 0 {
+			t.Errorf("expected no AliasIpRanges by default, got %+v", gotDefault.Properties.NetworkInterfaces[0].AliasIpRanges)
+		}
+
+		full := newTemplate()
+		full.EnableNestedVirtualization = new(true)
+		full.NicType = new("GVNIC")
+		full.TotalEgressBandwidthTier = new("TIER_1")
+		full.AliasIPRanges = map[string]string{
+			"pods-range": "/24",
+			"aux-range":  "/28",
+		}
+		gotFull, err := full.mapToGCE("test-project", "us-central1")
+		if err != nil {
+			t.Fatalf("mapToGCE full error: %v", err)
+		}
+		if gotFull.Properties.AdvancedMachineFeatures == nil || !gotFull.Properties.AdvancedMachineFeatures.EnableNestedVirtualization {
+			t.Errorf("expected EnableNestedVirtualization=true, got %+v", gotFull.Properties.AdvancedMachineFeatures)
+		}
+		if gotFull.Properties.NetworkPerformanceConfig == nil || gotFull.Properties.NetworkPerformanceConfig.TotalEgressBandwidthTier != "TIER_1" {
+			t.Errorf("expected TotalEgressBandwidthTier=TIER_1, got %+v", gotFull.Properties.NetworkPerformanceConfig)
+		}
+		if got := gotFull.Properties.NetworkInterfaces[0].NicType; got != "GVNIC" {
+			t.Errorf("NicType = %q, want GVNIC", got)
+		}
+		wantAliases := []*compute.AliasIpRange{
+			{SubnetworkRangeName: "aux-range", IpCidrRange: "/28"},
+			{SubnetworkRangeName: "pods-range", IpCidrRange: "/24"},
+		}
+		if !reflect.DeepEqual(gotFull.Properties.NetworkInterfaces[0].AliasIpRanges, wantAliases) {
+			t.Errorf("AliasIpRanges = %+v, want %+v", gotFull.Properties.NetworkInterfaces[0].AliasIpRanges, wantAliases)
 		}
 	})
 }

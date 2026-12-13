@@ -17,11 +17,53 @@ limitations under the License.
 package validation
 
 import (
+	"slices"
+	"strconv"
+	"strings"
+
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/kops/pkg/apis/kops"
 	"k8s.io/kops/upup/pkg/fi"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gce"
 )
+
+type gceMachineTypeInfo struct {
+	name    string
+	series  string
+	vcpus   int
+	isMetal bool
+	hasLSSD bool
+}
+
+func parseGCEMachineType(machineType string) gceMachineTypeInfo {
+	mt := strings.TrimSpace(gce.LastComponent(machineType))
+	if mt == "" {
+		return gceMachineTypeInfo{}
+	}
+	parts := strings.Split(mt, "-")
+	series := parts[0]
+	info := gceMachineTypeInfo{
+		name:    mt,
+		series:  series,
+		isMetal: strings.HasSuffix(mt, "-metal") || series == "x4" || series == "x5",
+		hasLSSD: slices.Contains(parts, "lssd") || slices.Contains(parts, "standardlssd") || slices.Contains(parts, "highlssd"),
+	}
+	switch {
+	case series == "custom" && len(parts) >= 2:
+		if n, err := strconv.Atoi(parts[1]); err == nil && n > 0 {
+			info.vcpus = n
+		}
+	case len(parts) >= 3 && parts[1] == "custom":
+		if n, err := strconv.Atoi(parts[2]); err == nil && n > 0 {
+			info.vcpus = n
+		}
+	case len(parts) >= 3:
+		if n, err := strconv.Atoi(parts[2]); err == nil && n > 0 {
+			info.vcpus = n
+		}
+	}
+	return info
+}
 
 func gceValidateCluster(c *kops.Cluster) field.ErrorList {
 	allErrs := field.ErrorList{}

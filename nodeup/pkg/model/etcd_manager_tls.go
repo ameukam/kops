@@ -31,10 +31,7 @@ type EtcdManagerTLSBuilder struct {
 var _ fi.NodeupModelBuilder = &EtcdManagerTLSBuilder{}
 
 func (b *EtcdManagerTLSBuilder) runsEtcd() bool {
-	if b.IsMaster || b.BootConfig.InstanceGroupRole.HasEtcd() {
-		return true
-	}
-	return false
+	return b.IsMaster || b.BootConfig.InstanceGroupRole.HasEtcd() || b.HostsEtcd
 }
 
 // Build is responsible for TLS configuration for etcd-manager

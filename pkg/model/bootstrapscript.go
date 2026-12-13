@@ -166,21 +166,36 @@ func (b *BootstrapScript) kubeEnv(cluster *kops.Cluster, ig *kops.InstanceGroup,
 	return bootConfig, nil
 }
 
+// EtcdClustersForInstanceGroup limits etcd peer and manager credentials to store members.
+func EtcdClustersForInstanceGroup(cluster *kops.Cluster, ig *kops.InstanceGroup) []kops.EtcdClusterSpec {
+	if !ig.RunsEtcd() {
+		return nil
+	}
+	var hosted []kops.EtcdClusterSpec
+	for _, etcdCluster := range cluster.Spec.EtcdClusters {
+		for _, member := range etcdCluster.Members {
+			if fi.ValueOf(member.InstanceGroup) == ig.Name {
+				hosted = append(hosted, etcdCluster)
+				break
+			}
+		}
+	}
+	return hosted
+}
+
 func KeypairNamesForInstanceGroup(cluster *kops.Cluster, ig *kops.InstanceGroup) []string {
 	keypairs := []string{"kubernetes-ca"}
 
-	// Add keypairs for default etcd clusters (main, events, and leases, not cilium)
-	if ig.RunsEtcd() {
-		for _, etcdCluster := range cluster.Spec.EtcdClusters {
-			k := etcdCluster.Name
-			if k != "events" && k != "main" && k != "leases" {
-				// Likely cilium
-				continue
-			}
-			keypairs = append(keypairs, "etcd-manager-ca-"+k, "etcd-peers-ca-"+k)
-			// The client ca certificate is shared between events, main, and leases etcd clusters
-			keypairs = append(keypairs, "etcd-clients-ca")
+	// Add keypairs for default etcd clusters (main, events, and leases, not cilium) hosted on this instance group.
+	for _, etcdCluster := range EtcdClustersForInstanceGroup(cluster, ig) {
+		k := etcdCluster.Name
+		if k != "events" && k != "main" && k != "leases" {
+			// Likely cilium
+			continue
 		}
+		keypairs = append(keypairs, "etcd-manager-ca-"+k, "etcd-peers-ca-"+k)
+		// The client ca certificate is shared between events, main, and leases etcd clusters
+		keypairs = append(keypairs, "etcd-clients-ca")
 	}
 
 	// Add keypair for discovery service CA if enabled

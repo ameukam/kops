@@ -236,12 +236,9 @@ func (n *nodeUpConfigBuilder) BuildConfig(ig *kops.InstanceGroup, wellKnownAddre
 	isMaster := role.HasControlPlane()
 	hasAPIServer := isMaster || role.HasAPIServer()
 
-	// hostsEtcd is true when this instance group backs an etcd member. etcd can be co-located
-	// with any control-plane role, so membership -- not role -- decides which instances receive
-	// the etcd manifests, cluster names and etcd-manager/peer CAs. The role checks are kept
-	// alongside it so existing clusters, where a control-plane group may carry etcd material
-	// without being referenced as a member, are unaffected.
-	hostsEtcd := isMaster || role.HasEtcd() || isEtcdMember(cluster, ig.ObjectMeta.Name)
+	// Scope manifests and peer CAs to the stores this group actually hosts.
+	hostedEtcdClusters := model.EtcdClustersForInstanceGroup(cluster, ig)
+	hostsEtcd := len(hostedEtcdClusters) > 0
 
 	config, bootConfig := nodeup.NewConfig(cluster, ig)
 
@@ -284,10 +281,8 @@ func (n *nodeUpConfigBuilder) BuildConfig(ig *kops.InstanceGroup, wellKnownAddre
 		}
 
 		if hostsEtcd {
-			if err := loadCertificates(keysets, "etcd-clients-ca", config, true); err != nil {
-				return nil, nil, err
-			}
-			for _, etcdCluster := range cluster.Spec.EtcdClusters {
+			needsSharedEtcdClientCA := false
+			for _, etcdCluster := range hostedEtcdClusters {
 				k := etcdCluster.Name
 				if err := loadCertificates(keysets, "etcd-manager-ca-"+k, config, true); err != nil {
 					return nil, nil, err
@@ -295,10 +290,17 @@ func (n *nodeUpConfigBuilder) BuildConfig(ig *kops.InstanceGroup, wellKnownAddre
 				if err := loadCertificates(keysets, "etcd-peers-ca-"+k, config, true); err != nil {
 					return nil, nil, err
 				}
-				if k != "events" && k != "main" && k != "leases" {
+				if k == "events" || k == "main" || k == "leases" {
+					needsSharedEtcdClientCA = true
+				} else {
 					if err := loadCertificates(keysets, "etcd-clients-ca-"+k, config, true); err != nil {
 						return nil, nil, err
 					}
+				}
+			}
+			if needsSharedEtcdClientCA {
+				if err := loadCertificates(keysets, "etcd-clients-ca", config, true); err != nil {
+					return nil, nil, err
 				}
 			}
 		}
@@ -416,7 +418,7 @@ func (n *nodeUpConfigBuilder) BuildConfig(ig *kops.InstanceGroup, wellKnownAddre
 	config.Images = n.imagesForRole(role)
 
 	if hostsEtcd {
-		for _, etcdCluster := range cluster.Spec.EtcdClusters {
+		for _, etcdCluster := range hostedEtcdClusters {
 			config.EtcdClusterNames = append(config.EtcdClusterNames, etcdCluster.Name)
 		}
 		config.EtcdManifests = n.etcdManifests[ig.Name]

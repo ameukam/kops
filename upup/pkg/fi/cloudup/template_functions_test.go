@@ -129,6 +129,90 @@ func TestTemplateFunctionsKopsControllerConfigGCE(t *testing.T) {
 		}
 	})
 
+	t.Run("derives regions and external worker groups from all IGs even when updating subset", func(t *testing.T) {
+		extEast := &kops.InstanceGroup{
+			ObjectMeta: metav1.ObjectMeta{Name: "ext-east"},
+			Spec: kops.InstanceGroupSpec{
+				Manager: kops.InstanceManagerExternal,
+				Role:    kops.InstanceGroupRoleNode,
+				Zones:   []string{"us-east1-c", "us-east1-b"},
+			},
+		}
+		extEU := &kops.InstanceGroup{
+			ObjectMeta: metav1.ObjectMeta{Name: "ext-eu"},
+			Spec: kops.InstanceGroupSpec{
+				Manager: kops.InstanceManagerExternal,
+				Role:    kops.InstanceGroupRoleNode,
+				Zones:   []string{"europe-west1-b"},
+			},
+		}
+
+		tf := &TemplateFunctions{cloud: cloud}
+		tf.Cluster = newCluster(
+			kops.ClusterSubnetSpec{Name: "us-central1", Region: "us-central1"},
+			kops.ClusterSubnetSpec{Name: "us-west1", Region: "us-west1"},
+		)
+		tf.Region = "us-central1"
+		tf.AllInstanceGroups = []*kops.InstanceGroup{controlPlane, nativeNodes, extEast, extEU}
+		// Only controlPlane is being updated; external IGs must still be included.
+		tf.InstanceGroups = []*kops.InstanceGroup{controlPlane}
+
+		configJSON, err := tf.KopsControllerConfig()
+		if err != nil {
+			t.Fatalf("KopsControllerConfig() error = %v", err)
+		}
+		config := &kopscontrollerconfig.Options{}
+		if err := json.Unmarshal([]byte(configJSON), config); err != nil {
+			t.Fatalf("unmarshal config: %v", err)
+		}
+		got := config.Server.Provider.GCE
+		wantRegions := []string{"europe-west1", "us-central1", "us-east1", "us-west1"}
+		if !slices.Equal(got.Regions, wantRegions) {
+			t.Errorf("Regions = %v, want %v", got.Regions, wantRegions)
+		}
+		wantGroups := map[string][]string{
+			"ext-east": {"us-east1-b", "us-east1-c"},
+			"ext-eu":   {"europe-west1-b"},
+		}
+		if !reflect.DeepEqual(got.ExternalWorkerGroups, wantGroups) {
+			t.Errorf("ExternalWorkerGroups = %v, want %v", got.ExternalWorkerGroups, wantGroups)
+		}
+	})
+
+	t.Run("external IG in primary region only populates ExternalWorkerGroups without Regions", func(t *testing.T) {
+		extLocal := &kops.InstanceGroup{
+			ObjectMeta: metav1.ObjectMeta{Name: "ext-local"},
+			Spec: kops.InstanceGroupSpec{
+				Manager: kops.InstanceManagerExternal,
+				Role:    kops.InstanceGroupRoleNode,
+				Zones:   []string{"us-central1-b"},
+			},
+		}
+		tf := &TemplateFunctions{cloud: cloud}
+		tf.Cluster = newCluster(kops.ClusterSubnetSpec{Name: "us-central1", Region: "us-central1"})
+		tf.Region = "us-central1"
+		tf.AllInstanceGroups = []*kops.InstanceGroup{controlPlane, extLocal}
+		tf.InstanceGroups = []*kops.InstanceGroup{controlPlane}
+
+		configJSON, err := tf.KopsControllerConfig()
+		if err != nil {
+			t.Fatalf("KopsControllerConfig() error = %v", err)
+		}
+		config := &kopscontrollerconfig.Options{}
+		if err := json.Unmarshal([]byte(configJSON), config); err != nil {
+			t.Fatalf("unmarshal config: %v", err)
+		}
+		got := config.Server.Provider.GCE
+		if len(got.Regions) != 0 {
+			t.Errorf("Regions = %v, want empty", got.Regions)
+		}
+		wantGroups := map[string][]string{
+			"ext-local": {"us-central1-b"},
+		}
+		if !reflect.DeepEqual(got.ExternalWorkerGroups, wantGroups) {
+			t.Errorf("ExternalWorkerGroups = %v, want %v", got.ExternalWorkerGroups, wantGroups)
+		}
+	})
 }
 
 func Test_TemplateFunctions_CloudControllerConfigArgv(t *testing.T) {

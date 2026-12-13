@@ -30,7 +30,24 @@ import (
 )
 
 var (
-	gceValidNicTypes = []string{"GVNIC", "IDPF", "VIRTIO_NET"}
+	gceValidNicTypes                  = []string{"GVNIC", "IDPF", "VIRTIO_NET"}
+	gceValidTotalEgressBandwidthTiers = []string{"DEFAULT", "TIER_1"}
+
+	// Minimum vCPU counts per GCE machine series that supports TIER_1 egress bandwidth.
+	// https://cloud.google.com/compute/docs/networking/configure-vm-with-high-bandwidth-configuration
+	gceTier1MinVCPUs = map[string]int{
+		"n2":  32,
+		"n2d": 48,
+		"c2":  30,
+		"c2d": 32,
+		"c3":  44,
+		"c3d": 30,
+		"c4":  48,
+		"c4a": 32,
+		"c4d": 48,
+		"m3":  64,
+		"z3":  44,
+	}
 )
 
 type gceMachineTypeInfo struct {
@@ -76,6 +93,15 @@ func gceIsGen3OrLaterSeries(series string) bool {
 	case "c3", "c3d", "h3", "z3", "m3", "a3",
 		"n4", "n4a", "n4d", "c4", "c4a", "c4d", "c4n", "h4d", "m4", "m4n", "z4d", "z4m", "a4", "a4x", "g4", "x4",
 		"x5", "a5x":
+		return true
+	default:
+		return false
+	}
+}
+
+func gceTier1RequiresExplicitGVNIC(series string) bool {
+	switch series {
+	case "n2", "n2d", "c2", "c2d":
 		return true
 	default:
 		return false
@@ -141,6 +167,32 @@ func gceValidateInstanceGroupSpec(ig *kops.InstanceGroup, fldPath *field.Path) f
 				allErrs = append(allErrs, field.Invalid(nicPath, nicType, fmt.Sprintf("VIRTIO_NET is not supported on Arm machine type %q; use GVNIC", ig.Spec.MachineType)))
 			} else if gceIsGen3OrLaterSeries(mt.series) {
 				allErrs = append(allErrs, field.Invalid(nicPath, nicType, fmt.Sprintf("VIRTIO_NET is not supported on machine type %q; use GVNIC", ig.Spec.MachineType)))
+			}
+		}
+	}
+
+	tierPath := fldPath.Child("totalEgressBandwidthTier")
+	tierErrs := IsValidValue(tierPath, spec.TotalEgressBandwidthTier, gceValidTotalEgressBandwidthTiers)
+	allErrs = append(allErrs, tierErrs...)
+
+	if len(tierErrs) == 0 && fi.ValueOf(spec.TotalEgressBandwidthTier) == "TIER_1" {
+		tier := *spec.TotalEgressBandwidthTier
+		if fi.ValueOf(spec.NicType) == "VIRTIO_NET" {
+			allErrs = append(allErrs, field.Invalid(tierPath, tier, "TIER_1 egress bandwidth tier cannot be used with VIRTIO_NET; use GVNIC or IDPF"))
+		}
+		if mt.series != "" {
+			minVCPUs, supported := gceTier1MinVCPUs[mt.series]
+			if !supported {
+				allErrs = append(allErrs, field.Invalid(tierPath, tier, fmt.Sprintf("TIER_1 egress bandwidth tier is not supported on machine type %q", ig.Spec.MachineType)))
+			} else {
+				if mt.series == "c4" && mt.hasLSSD && mt.vcpus > 0 && mt.vcpus < 288 {
+					allErrs = append(allErrs, field.Invalid(tierPath, tier, fmt.Sprintf("TIER_1 egress bandwidth tier on C4 Local SSD machine type %q requires 288 vCPUs", ig.Spec.MachineType)))
+				} else if mt.vcpus > 0 && mt.vcpus < minVCPUs {
+					allErrs = append(allErrs, field.Invalid(tierPath, tier, fmt.Sprintf("TIER_1 egress bandwidth tier on %q requires at least %d vCPUs", ig.Spec.MachineType, minVCPUs)))
+				}
+				if spec.NicType == nil && gceTier1RequiresExplicitGVNIC(mt.series) {
+					allErrs = append(allErrs, field.Invalid(tierPath, tier, fmt.Sprintf("TIER_1 egress bandwidth tier on %q requires spec.gce.nicType=GVNIC", ig.Spec.MachineType)))
+				}
 			}
 		}
 	}

@@ -77,6 +77,72 @@ func TestProjectIAMBinding(t *testing.T) {
 	}
 }
 
+func TestProjectIAMBindingConditionalOnlyAddsSeparateUnconditionalBinding(t *testing.T) {
+	ctx := context.TODO()
+
+	project := "testproject-cond-only"
+	region := "us-test1"
+	role := "roles/container.serviceAgent"
+	saEmail := "cp@testproject-cond-only.iam.gserviceaccount.com"
+	saMember := "serviceAccount:" + saEmail
+
+	cloud := gcemock.InstallMockGCECloud(region, project)
+	initial, err := cloud.CloudResourceManager().Projects.GetIamPolicy(project, getProjectIAMPolicyRequest()).Context(ctx).Do()
+	if err != nil {
+		t.Fatalf("failed to get initial IAM policy: %v", err)
+	}
+
+	_, err = cloud.CloudResourceManager().Projects.SetIamPolicy(project, &cloudresourcemanager.SetIamPolicyRequest{
+		Policy: &cloudresourcemanager.Policy{
+			Version: 3,
+			Etag:    initial.Etag,
+			Bindings: []*cloudresourcemanager.Binding{
+				{
+					Role:    role,
+					Members: []string{saMember},
+					Condition: &cloudresourcemanager.Expr{
+						Title:      "cond-only",
+						Expression: "request.time < timestamp('2030-01-01T00:00:00Z')",
+					},
+				},
+			},
+		},
+	}).Context(ctx).Do()
+	if err != nil {
+		t.Fatalf("failed to seed conditional-only policy: %v", err)
+	}
+
+	buildTasks := func() map[string]fi.CloudupTask {
+		sa := &ServiceAccount{Lifecycle: fi.LifecycleSync, Email: new(saEmail)}
+		binding := &ProjectIAMBinding{
+			Name:                 new("serviceaccount-control-plane"),
+			Lifecycle:            fi.LifecycleSync,
+			Project:              new(project),
+			MemberServiceAccount: sa,
+			Role:                 new(role),
+		}
+		return map[string]fi.CloudupTask{
+			"serviceAccount": sa,
+			"binding":        binding,
+		}
+	}
+
+	checkHasChanges(t, ctx, cloud, buildTasks())
+	runTasks(t, ctx, cloud, buildTasks())
+	checkNoChanges(t, ctx, cloud, buildTasks())
+
+	got, err := cloud.CloudResourceManager().Projects.GetIamPolicy(project, getProjectIAMPolicyRequest()).Context(ctx).Do()
+	if err != nil {
+		t.Fatalf("failed to read updated policy: %v", err)
+	}
+	if len(got.Bindings) != 2 {
+		t.Fatalf("got %d bindings, want 2 (conditional + new unconditional)", len(got.Bindings))
+	}
+	if got.Version != 3 {
+		t.Errorf("policy version = %d, want 3", got.Version)
+	}
+}
+
 func TestPatchCRMPolicyDuplicateUnconditionalBindings(t *testing.T) {
 	role := "roles/container.serviceAgent"
 	member := "serviceAccount:cp@testproject.iam.gserviceaccount.com"

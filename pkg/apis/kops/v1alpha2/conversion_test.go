@@ -423,6 +423,39 @@ func TestConvertCloudProvider(t *testing.T) {
 			},
 		},
 		{
+			name: "gce bareMetalBootstrap moves to cloudConfig.gceBareMetalBootstrap",
+			in: kops.CloudProviderSpec{
+				GCE: &kops.GCESpec{
+					Project: "my-project",
+					BareMetalBootstrap: &kops.GCEBareMetalBootstrapSpec{
+						Enabled:        ptr.To(true),
+						PrivateKeyPath: "/etc/kubernetes/kops/pki/machine/private.pem",
+						Instances: []kops.GCEBareMetalBootstrapInstance{
+							{
+								InstanceID:    "1234567890123456789",
+								Zone:          "us-central1-a",
+								InstanceGroup: "nodes-metal",
+								PublicKey:     "-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----\n",
+							},
+						},
+					},
+				},
+			},
+			wantLegacy: "gce",
+			checkExternal: func(t *testing.T, spec *v1alpha2.ClusterSpec) {
+				if spec.CloudConfig == nil || spec.CloudConfig.GCEBareMetalBootstrap == nil {
+					t.Fatal("cloudConfig.gceBareMetalBootstrap was not populated")
+				}
+				got := spec.CloudConfig.GCEBareMetalBootstrap
+				if !ptr.Deref(got.Enabled, false) {
+					t.Errorf("gceBareMetalBootstrap.enabled = %v; want true", got.Enabled)
+				}
+				if len(got.Instances) != 1 || got.Instances[0].InstanceID != "1234567890123456789" {
+					t.Errorf("unexpected gceBareMetalBootstrap.instances: %+v", got.Instances)
+				}
+			},
+		},
+		{
 			name:       "openstack settings move to cloudConfig",
 			in:         kops.CloudProviderSpec{Openstack: &kops.OpenstackSpec{Router: &kops.OpenstackRouter{ExternalNetwork: ptr.To("public")}}},
 			wantLegacy: "openstack",
@@ -473,6 +506,28 @@ func TestConvertCloudConfigRejectsMismatchedProvider(t *testing.T) {
 		t.Errorf("error type = %v; want %v", got, want)
 	}
 	if got, want := fieldErr.Field, "spec.cloudConfig.elbSecurityGroup"; got != want {
+		t.Errorf("error field = %q; want %q", got, want)
+	}
+
+	gceOnlyOnAWS := &v1alpha2.Cluster{
+		Spec: v1alpha2.ClusterSpec{
+			LegacyCloudProvider: "aws",
+			CloudConfig: &v1alpha2.CloudConfiguration{
+				GCEBareMetalBootstrap: &v1alpha2.GCEBareMetalBootstrapSpec{
+					Enabled: ptr.To(true),
+				},
+			},
+		},
+	}
+
+	err = testScheme().Convert(gceOnlyOnAWS, &kops.Cluster{}, nil)
+	if !errors.As(err, &fieldErr) {
+		t.Fatalf("error = %v (%T); want a *field.Error", err, err)
+	}
+	if got, want := fieldErr.Type, field.ErrorTypeForbidden; got != want {
+		t.Errorf("error type = %v; want %v", got, want)
+	}
+	if got, want := fieldErr.Field, "spec.cloudConfig.gceBareMetalBootstrap"; got != want {
 		t.Errorf("error field = %q; want %q", got, want)
 	}
 }

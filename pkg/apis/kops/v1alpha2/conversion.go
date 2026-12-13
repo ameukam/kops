@@ -226,6 +226,15 @@ func Convert_v1alpha2_ClusterSpec_To_kops_ClusterSpec(in *ClusterSpec, out *kops
 			}
 			out.CloudProvider.GCE.BinariesLocation = in.CloudConfig.GCEBinariesLocation
 		}
+		if in.CloudConfig.GCEBareMetalBootstrap != nil {
+			if out.CloudProvider.GCE == nil {
+				return field.Forbidden(field.NewPath("spec").Child("cloudConfig", "gceBareMetalBootstrap"), "GCE bare-metal bootstrap supports only GCE")
+			}
+			out.CloudProvider.GCE.BareMetalBootstrap = &kops.GCEBareMetalBootstrapSpec{}
+			if err := autoConvert_v1alpha2_GCEBareMetalBootstrapSpec_To_kops_GCEBareMetalBootstrapSpec(in.CloudConfig.GCEBareMetalBootstrap, out.CloudProvider.GCE.BareMetalBootstrap, s); err != nil {
+				return err
+			}
+		}
 		if in.CloudConfig.DisableSecurityGroupIngress != nil {
 			if out.CloudProvider.AWS == nil {
 				return field.Forbidden(field.NewPath("spec").Child("cloudConfig", "disableSecurityGroupIngress"), "disableSecurityGroupIngress supports only AWS")
@@ -616,6 +625,15 @@ func Convert_kops_ClusterSpec_To_v1alpha2_ClusterSpec(in *kops.ClusterSpec, out 
 				out.CloudConfig = &CloudConfiguration{}
 			}
 			out.CloudConfig.GCEBinariesLocation = gce.BinariesLocation
+		}
+		if gce.BareMetalBootstrap != nil {
+			if out.CloudConfig == nil {
+				out.CloudConfig = &CloudConfiguration{}
+			}
+			out.CloudConfig.GCEBareMetalBootstrap = &GCEBareMetalBootstrapSpec{}
+			if err := autoConvert_kops_GCEBareMetalBootstrapSpec_To_v1alpha2_GCEBareMetalBootstrapSpec(gce.BareMetalBootstrap, out.CloudConfig.GCEBareMetalBootstrap, s); err != nil {
+				return err
+			}
 		}
 		if gce.PDCSIDriver != nil {
 			if out.CloudConfig == nil {

@@ -377,4 +377,69 @@ func TestInstanceTemplateGCEOptionsAndAliasIPRanges(t *testing.T) {
 			t.Errorf("expected no changes for explicit false/DEFAULT against normalized default template")
 		}
 	})
+
+	t.Run("render_terraform", func(t *testing.T) {
+		renderHCL := func(tmpl *InstanceTemplate) string {
+			t.Helper()
+			cloud := gcemock.InstallMockGCECloud("us-central1", "test-project-tf")
+			outDir := t.TempDir()
+			target := terraform.NewTerraformTarget(cloud, "test-project-tf", outDir, nil)
+			if err := tmpl.RenderTerraform(target, nil, tmpl, tmpl); err != nil {
+				t.Fatalf("RenderTerraform error: %v", err)
+			}
+			if err := target.Finish(nil); err != nil {
+				t.Fatalf("Finish error: %v", err)
+			}
+			b, err := os.ReadFile(filepath.Join(outDir, "kubernetes.tf"))
+			if err != nil {
+				t.Fatalf("ReadFile error: %v", err)
+			}
+			return string(b)
+		}
+
+		defaultHCL := renderHCL(newTemplate())
+		for _, forbidden := range []string{"advanced_machine_features", "nic_type", "network_performance_config", "alias_ip_range"} {
+			if strings.Contains(defaultHCL, forbidden) {
+				t.Errorf("expected default HCL to omit %q, got:\n%s", forbidden, defaultHCL)
+			}
+		}
+
+		full := newTemplate()
+		full.EnableNestedVirtualization = new(true)
+		full.NicType = new("GVNIC")
+		full.TotalEgressBandwidthTier = new("TIER_1")
+		full.AliasIPRanges = map[string]string{
+			"pods-cluster": "/24",
+		}
+		fullHCL := renderHCL(full)
+		for _, want := range []string{
+			"advanced_machine_features {",
+			"enable_nested_virtualization = true",
+			`nic_type   = "GVNIC"`,
+			"alias_ip_range {",
+			`ip_cidr_range         = "/24"`,
+			`subnetwork_range_name = "pods-cluster"`,
+			"network_performance_config {",
+			`total_egress_bandwidth_tier = "TIER_1"`,
+		} {
+			if !strings.Contains(fullHCL, want) {
+				t.Errorf("expected full HCL to contain %q, got:\n%s", want, fullHCL)
+			}
+		}
+
+		metal := newTemplate()
+		metal.MachineType = new("c4a-highmem-96-metal")
+		metal.NicType = new("IDPF")
+		metal.TotalEgressBandwidthTier = new("TIER_1")
+		metalHCL := renderHCL(metal)
+		for _, want := range []string{
+			`nic_type   = "IDPF"`,
+			`total_egress_bandwidth_tier = "TIER_1"`,
+			`on_host_maintenance = "TERMINATE"`,
+		} {
+			if !strings.Contains(metalHCL, want) {
+				t.Errorf("expected metal HCL to contain %q, got:\n%s", want, metalHCL)
+			}
+		}
+	})
 }

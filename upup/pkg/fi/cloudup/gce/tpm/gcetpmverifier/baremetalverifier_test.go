@@ -480,6 +480,53 @@ func TestBareMetalVerifierDenials(t *testing.T) {
 			},
 			wantErr: "pinned zone or manager no longer matches",
 		},
+		{
+			name:    "server-side ControlPlane IG rejected",
+			ig:      &kops.InstanceGroup{ObjectMeta: metav1.ObjectMeta{Name: testBMIG}, Spec: kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleControlPlane}},
+			wantErr: "only permits pure Node instance groups",
+		},
+		{
+			name:    "server-side APIServer IG rejected",
+			ig:      &kops.InstanceGroup{ObjectMeta: metav1.ObjectMeta{Name: testBMIG}, Spec: kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleAPIServer}},
+			wantErr: "only permits pure Node instance groups",
+		},
+		{
+			name:    "server-side composite Node+ControlPlane IG rejected",
+			ig:      &kops.InstanceGroup{ObjectMeta: metav1.ObjectMeta{Name: testBMIG}, Spec: kops.InstanceGroupSpec{Role: kops.InstanceGroupRole("Node,ControlPlane")}},
+			wantErr: "only permits pure Node instance groups",
+		},
+		{
+			name:    "server-side Bastion IG rejected",
+			ig:      &kops.InstanceGroup{ObjectMeta: metav1.ObjectMeta{Name: testBMIG}, Spec: kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleBastion}},
+			wantErr: "only permits pure Node instance groups",
+		},
+		{
+			name: "server-side Node IG with control-plane components rejected",
+			ig: &kops.InstanceGroup{
+				ObjectMeta: metav1.ObjectMeta{Name: testBMIG},
+				Spec: kops.InstanceGroupSpec{
+					Role:       kops.InstanceGroupRoleNode,
+					Components: []kops.ClusterComponent{kops.ClusterComponentKopsController},
+				},
+			},
+			wantErr: "control-plane services or components",
+		},
+		{
+			name: "server-side Node IG with control-plane services rejected",
+			ig: &kops.InstanceGroup{
+				ObjectMeta: metav1.ObjectMeta{Name: testBMIG},
+				Spec: kops.InstanceGroupSpec{
+					Role:     kops.InstanceGroupRoleNode,
+					Services: []kops.WellKnownService{kops.WellKnownServiceKopsController},
+				},
+			},
+			wantErr: "control-plane services or components",
+		},
+		{
+			name:    "server-side missing IG rejected",
+			igErr:   fmt.Errorf("not found"),
+			wantErr: "loading instance group",
+		},
 	}
 
 	for _, tc := range tests {

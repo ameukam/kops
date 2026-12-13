@@ -17,12 +17,27 @@ limitations under the License.
 package gcetpmsigner
 
 import (
+	"bytes"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/kops/pkg/bootstrap"
+	gcetpm "k8s.io/kops/upup/pkg/fi/cloudup/gce/tpm"
 )
 
 type stubTPMAuthenticator struct{}
@@ -53,6 +68,18 @@ func stubSignerDeps(t *testing.T) {
 	getMetadataZone = func() (string, error) { return "us-central1-a", nil }
 	getMetadataInstanceName = func() (string, error) { return "bm-node-1", nil }
 	getMetadataInstanceID = func() (string, error) { return "1234567890123456789", nil }
+}
+
+func writePrivateKeyFile(t *testing.T, dir string, name string, pemBytes []byte, mode os.FileMode) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, pemBytes, mode); err != nil {
+		t.Fatalf("writing key file: %v", err)
+	}
+	if err := os.Chmod(p, mode); err != nil {
+		t.Fatalf("chmod key file: %v", err)
+	}
+	return p
 }
 
 func TestNewAuthenticatorSelectionAndNoTPMFallback(t *testing.T) {
@@ -140,4 +167,97 @@ func TestNewAuthenticatorSelectionAndNoTPMFallback(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBareMetalAuthenticatorCreateTokenAndKeyPermissions(t *testing.T) {
+	stubSignerDeps(t)
+	dir := t.TempDir()
+
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generating ECDSA key: %v", err)
+	}
+	ecDER, err := x509.MarshalECPrivateKey(ecKey)
+	if err != nil {
+		t.Fatalf("marshaling ECDSA key: %v", err)
+	}
+	ecPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: ecDER})
+
+	edPub, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generating Ed25519 key: %v", err)
+	}
+	edDER, err := x509.MarshalPKCS8PrivateKey(edPriv)
+	if err != nil {
+		t.Fatalf("marshaling Ed25519 key: %v", err)
+	}
+	edPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: edDER})
+
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generating RSA key: %v", err)
+	}
+	rsaPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaKey)})
+
+	fixedTime := time.Unix(1700000000, 0)
+	body := []byte(`{"apiVersion":"kops/v1alpha2","includeNodeConfig":true}`)
+
+	for _, tc := range []struct {
+		name    string
+		privPEM []byte
+		pubKey  crypto.PublicKey
+	}{
+		{name: "ECDSA P-256", privPEM: ecPEM, pubKey: &ecKey.PublicKey},
+		{name: "Ed25519", privPEM: edPEM, pubKey: edPub},
+		{name: "RSA-2048", privPEM: rsaPEM, pubKey: &rsaKey.PublicKey},
+	} {
+		t.Run("signs valid bound token with "+tc.name, func(t *testing.T) {
+			keyPath := writePrivateKeyFile(t, dir, tc.name+".pem", tc.privPEM, 0o600)
+			authIface, err := NewBareMetalAuthenticator("cluster.example.com", keyPath)
+			if err != nil {
+				t.Fatalf("NewBareMetalAuthenticator error = %v", err)
+			}
+			auth := authIface.(*bareMetalAuthenticator)
+			auth.now = func() time.Time { return fixedTime }
+
+			tokenStr, err := auth.CreateToken(body)
+			if err != nil {
+				t.Fatalf("CreateToken error = %v", err)
+			}
+			if !strings.HasPrefix(tokenStr, gcetpm.GCEBareMetalAuthenticationTokenPrefix) {
+				t.Fatalf("unexpected token prefix: %q", tokenStr)
+			}
+
+			raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(tokenStr, gcetpm.GCEBareMetalAuthenticationTokenPrefix))
+			if err != nil {
+				t.Fatalf("decoding token: %v", err)
+			}
+			var tok gcetpm.AuthToken
+			if err := json.Unmarshal(raw, &tok); err != nil {
+				t.Fatalf("unmarshaling token: %v", err)
+			}
+			if !gcetpm.VerifyBareMetalSignature(tc.pubKey, tok.Data, tok.Signature) {
+				t.Fatalf("signature did not verify against expected public key")
+			}
+
+			var data gcetpm.BareMetalAuthTokenData
+			if err := json.Unmarshal(tok.Data, &data); err != nil {
+				t.Fatalf("unmarshaling token data: %v", err)
+			}
+			wantHash := sha256.Sum256(body)
+			if !bytes.Equal(data.RequestHash, wantHash[:]) {
+				t.Errorf("requestHash mismatch")
+			}
+			if data.ClusterName != "cluster.example.com" ||
+				data.GCPProjectID != "test-project" ||
+				data.Zone != "us-central1-a" ||
+				data.Instance != "bm-node-1" ||
+				data.InstanceID != "1234567890123456789" ||
+				data.Audience != gcetpm.AudienceBareMetalNodeAuthentication ||
+				data.Timestamp != fixedTime.Unix() {
+				t.Errorf("unexpected token data: %+v", data)
+			}
+		})
+	}
+
 }

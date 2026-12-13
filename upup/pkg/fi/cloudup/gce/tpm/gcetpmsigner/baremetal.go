@@ -35,6 +35,21 @@ import (
 	gcetpm "k8s.io/kops/upup/pkg/fi/cloudup/gce/tpm"
 )
 
+// BareMetalAuthenticatorOptions configures explicit opt-in GCE bare-metal
+// key-based bootstrap authentication for supported machine types lacking vTPM.
+type BareMetalAuthenticatorOptions struct {
+	// Enabled explicitly opts this node into bare-metal key-based bootstrap
+	// when running on an exact supported GCE x86 bare-metal machine type.
+	Enabled bool
+
+	// ClusterName is the kOps cluster name bound into every signed token.
+	ClusterName string
+
+	// PrivateKeyPath is the local filesystem path to the operator-provisioned
+	// per-machine private key file. Defaults to gcetpm.DefaultBareMetalPrivateKeyPath.
+	PrivateKeyPath string
+}
+
 var (
 	getMetadataMachineType  = func() (string, error) { return metadata.Get("instance/machine-type") }
 	getMetadataProjectID    = metadata.ProjectID
@@ -43,6 +58,30 @@ var (
 	getMetadataInstanceID   = metadata.InstanceID
 	newTPMAuthenticatorFn   = NewTPMAuthenticator
 )
+
+// NewAuthenticator selects the GCE bootstrap authenticator.
+//
+// By default it always returns the GCE vTPM authenticator. Only when bare-metal
+// bootstrap is explicitly opted in AND the GCE metadata machine type matches an
+// exact supported bare-metal machine type lacking vTPM does it select the
+// per-machine key authenticator. It never falls back from TPM failures.
+func NewAuthenticator(bareMetal *BareMetalAuthenticatorOptions) (bootstrap.Authenticator, error) {
+	if bareMetal == nil || !bareMetal.Enabled {
+		return newTPMAuthenticatorFn()
+	}
+
+	machineType, err := getMetadataMachineType()
+	if err != nil {
+		return nil, fmt.Errorf("error getting machine type from GCE metadata: %w", err)
+	}
+	machineType = strings.TrimSpace(machineType)
+
+	if !gcetpm.IsSupportedBareMetalMachineType(machineType) {
+		return newTPMAuthenticatorFn()
+	}
+
+	return NewBareMetalAuthenticator(bareMetal.ClusterName, bareMetal.PrivateKeyPath)
+}
 
 type bareMetalAuthenticator struct {
 	clusterName    string

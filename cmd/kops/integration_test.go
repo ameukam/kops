@@ -21,7 +21,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"maps"
@@ -37,6 +39,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/kops/cmd/kops/util"
 	"k8s.io/kops/pkg/apis/kops"
 	"k8s.io/kops/pkg/commands"
@@ -317,6 +320,104 @@ func TestMinimalGCEInternalLoadBalancerLongClusterName(t *testing.T) {
 func TestMinimalGCEDNSNone(t *testing.T) {
 	newIntegrationTest("minimal-gce.example.com", "minimal_gce_dns-none").
 		runTestTerraformGCE(t)
+}
+
+// TestGCEExternalWorkers renders the control plane with no kOps-managed workers.
+// A remote zone is bootstrap inventory, not a subnet or a deployment target.
+func TestGCEExternalWorkers(t *testing.T) {
+	t.Setenv("KOPS_RUN_TOO_NEW_VERSION", "1")
+	ctx := testcontext.ForTest(t)
+	h := testutils.NewIntegrationTestHarness(t)
+	defer h.Close()
+	h.MockKopsVersion(integrationTestKopsVersion)
+	h.SetupMockGCE()
+
+	i := newIntegrationTest("minimal-gce.example.com", updateClusterTestBase+"minimal_gce_dns-none")
+	var stdout bytes.Buffer
+	factory := i.setupCluster(t, ctx, "in-"+i.version+".yaml", stdout)
+	cluster, err := GetCluster(ctx, factory, i.clusterName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := factory.KopsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups := client.InstanceGroupsFor(cluster)
+	// Manager is immutable, so replace the fixture's worker group before rendering.
+	if err := groups.Delete(ctx, "nodes", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	nodes, err := groups.Create(ctx, &kops.InstanceGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: "nodes"},
+		Spec: kops.InstanceGroupSpec{
+			Manager:     kops.InstanceManagerExternal,
+			Role:        kops.InstanceGroupRoleNode,
+			MachineType: "c4-standard-8",
+			Image:       "ubuntu-os-cloud/ubuntu-2604-resolute-amd64-v20221018",
+			Zones:       []string{"europe-west1-b", "us-east1-c"},
+		},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	options := &UpdateClusterOptions{}
+	options.InitDefaults()
+	options.Target = "terraform"
+	options.OutDir = filepath.Join(h.TempDir, "out")
+	options.CreateKubecfg = false
+	options.IgnoreKubeletVersionSkew = true
+	options.ClusterName = cluster.Name
+	if _, err := RunUpdateCluster(ctx, factory, &stdout, options); err != nil {
+		t.Fatal(err)
+	}
+
+	resources := readTerraformResources(t, filepath.Join(options.OutDir, "kubernetes.tf"))
+	for key := range resources {
+		if (strings.HasPrefix(key, "google_compute_instance_") && !strings.Contains(key, "master-us-test1-a")) || key == "google_service_account.node" {
+			t.Errorf("kOps tried to provision an external worker resource: %s", key)
+		}
+	}
+	for _, name := range []string{"api", "kops-controller"} {
+		key := "google_compute_forwarding_rule." + name + "-us-test1-minimal-gce-example-com"
+		if !regexp.MustCompile(`allow_global_access\s*=\s*true`).MatchString(resources[key]) {
+			t.Errorf("%s is not reachable across regions: %s", key, resources[key])
+		}
+	}
+
+	readData := func(file string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(options.OutDir, "data", "aws_s3_object_"+file+"_content"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	var inputs struct {
+		Metadata map[string]string `json:"metadata"`
+		Tags     []string          `json:"tags"`
+	}
+	if err := json.Unmarshal(readData("gce-bootstrap-nodes"), &inputs); err != nil {
+		t.Fatal(err)
+	}
+	if inputs.Metadata["cluster-name"] != cluster.Name || inputs.Metadata["kops-k8s-io-instance-group-name"] != nodes.Name ||
+		inputs.Metadata["kops-k8s-io-instance-group-manager"] != "External" ||
+		!slices.Equal(inputs.Tags, []string{"minimal-gce-example-com-k8s-io-role-node"}) {
+		t.Fatal("external template missing cluster, group, owner or node firewall tag")
+	}
+	hash := sha256.Sum256(readData("nodeupconfig-nodes"))
+	script := inputs.Metadata["startup-script"]
+	if !strings.Contains(script, "NodeupConfigHash: "+base64.StdEncoding.EncodeToString(hash[:])) ||
+		!strings.Contains(script, "InstanceGroupName: nodes") || !strings.Contains(script, "kops-controller.internal."+cluster.Name+":3988") {
+		t.Fatal("bootstrap must reference the exported nodeup configuration and internal controller")
+	}
+	controller := readData(cluster.Name + "-addons-kops-controller.addons.k8s.io-k8s-1.16")
+	for _, zone := range []string{"europe-west1-b", "us-east1-c"} {
+		if !bytes.Contains(controller, []byte(zone)) {
+			t.Errorf("controller does not have the external placement for %s", zone)
+		}
+	}
 }
 
 // TestMinimalScaleway runs tests on a minimal Scaleway cluster

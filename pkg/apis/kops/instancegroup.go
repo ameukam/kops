@@ -236,16 +236,21 @@ const (
 // SupportedFilesystems is a list of supported filesystems to format as
 var SupportedFilesystems = []string{BtfsFilesystem, Ext4Filesystem, XFSFilesystem}
 
+// InstanceManager determines what manages the node lifecycle for an InstanceGroup.
 type InstanceManager string
 
 const (
 	InstanceManagerCloudGroup InstanceManager = "CloudGroup"
 	InstanceManagerKarpenter  InstanceManager = "Karpenter"
+	// InstanceManagerExternal indicates that GCE worker instances in this InstanceGroup are
+	// provisioned and managed outside kOps while kOps authorizes their declared zones.
+	InstanceManagerExternal InstanceManager = "External"
 )
 
 // InstanceGroupSpec is the specification for an InstanceGroup
 type InstanceGroupSpec struct {
-	// Manager determines what is managing the node lifecycle
+	// Manager determines what is managing the node lifecycle.
+	// Valid values are CloudGroup (default), Karpenter (AWS only), and External (GCE Node InstanceGroups managed outside kOps).
 	Manager InstanceManager `json:"manager,omitempty"`
 	// Role determines the role of instances in this instance group.
 	// This is a comma-separated list, so one instance group can take on several
@@ -278,8 +283,9 @@ type InstanceGroupSpec struct {
 	VolumeMounts []VolumeMountSpec `json:"volumeMounts,omitempty"`
 	// Subnets is the names of the Subnets (as specified in the Cluster) where machines in this instance group should be placed
 	Subnets []string `json:"subnets,omitempty"`
-	// Zones is the names of the Zones where machines in this instance group should be placed
-	// This is needed for regional subnets (e.g. GCE), to restrict placement to particular zones
+	// Zones is the names of the Zones where machines in this instance group should be placed.
+	// This is needed for regional subnets (e.g. GCE), to restrict placement to particular zones,
+	// and for GCE External InstanceGroups to declare the allowed zones for externally managed workers.
 	Zones []string `json:"zones,omitempty"`
 	// Hooks is a list of hooks for this instance group, note: these can override the cluster wide ones if required
 	Hooks []HookSpec `json:"hooks,omitempty"`

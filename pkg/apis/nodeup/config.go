@@ -179,6 +179,16 @@ type BootConfig struct {
 	// EtcdClusterIPs maps an etcd cluster name (such as "main", "events", or "leases") to the
 	// load balancer addresses for that store when etcd clusters use separate endpoints.
 	EtcdClusterIPs map[string][]string `json:",omitempty"`
+	// GCEBareMetalBootstrap configures explicit opt-in key-based bootstrap for
+	// supported GCE x86 bare-metal instances lacking vTPM.
+	GCEBareMetalBootstrap *GCEBareMetalBootstrapConfig `json:"gceBareMetalBootstrap,omitempty"`
+}
+
+// GCEBareMetalBootstrapConfig carries node-side opt-in settings for GCE
+// bare-metal bootstrap authentication. It never carries keys.
+type GCEBareMetalBootstrapConfig struct {
+	Enabled        bool   `json:"enabled,omitempty"`
+	PrivateKeyPath string `json:"privateKeyPath,omitempty"`
 }
 
 type ConfigServerOptions struct {
@@ -321,6 +331,15 @@ func NewConfig(cluster *kops.Cluster, instanceGroup *kops.InstanceGroup) (*Confi
 		config.Multizone = gce.Multizone
 		config.NodeTags = gce.NodeTags
 		config.NodeInstancePrefix = gce.NodeInstancePrefix
+		if gce.BareMetalBootstrap.IsEnabled() &&
+			instanceGroup.IsRoleOnly(kops.InstanceGroupRoleNode) &&
+			len(instanceGroup.Spec.Services) == 0 &&
+			len(instanceGroup.Spec.Components) == 0 {
+			bootConfig.GCEBareMetalBootstrap = &GCEBareMetalBootstrapConfig{
+				Enabled:        true,
+				PrivateKeyPath: gce.BareMetalBootstrap.PrivateKeyPath,
+			}
+		}
 	}
 
 	config.Openstack = cluster.Spec.CloudProvider.Openstack

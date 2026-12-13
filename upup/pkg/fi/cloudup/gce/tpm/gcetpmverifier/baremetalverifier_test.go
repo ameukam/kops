@@ -40,6 +40,7 @@ import (
 	"google.golang.org/api/option"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/kops/pkg/apis/kops"
+	"k8s.io/kops/pkg/bootstrap"
 	nodeidentitygce "k8s.io/kops/pkg/nodeidentity/gce"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gce/gcemetadata"
 	gcetpm "k8s.io/kops/upup/pkg/fi/cloudup/gce/tpm"
@@ -584,5 +585,64 @@ func TestBareMetalVerifierDenials(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestChainVerifierNoFallbackOnTPMFailure(t *testing.T) {
+	// Set up both normal TPM verifier and bare-metal verifier in ChainVerifier,
+	// pinning the same instance in bare-metal verifier. A failed TPM token must NEVER
+	// fall back to the bare-metal verifier, while valid TPM and valid bare-metal tokens
+	// each route exclusively to their own verifier.
+	now := time.Now()
+	body := []byte(`{"apiVersion":"kops/v1alpha2"}`)
+
+	tpmFake := defaultFakeComputeAPI(t)
+	tpmV := newTestVerifier(t, tpmFake)
+
+	bmKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generating ECDSA key: %v", err)
+	}
+	bmFake := defaultFakeBMComputeAPI(gcetpm.MachineTypeC4Standard288Metal)
+	bmV := newTestBMVerifier(t, bmFake, encodePublicKeyPEM(t, bmKey.Public()), nil, now)
+
+	chain := bootstrap.NewChainVerifier(tpmV, bmV)
+	req := httptest.NewRequest(http.MethodPost, "/bootstrap", nil)
+
+	// 1. Valid TPM token still succeeds through normal path.
+	tpmToken := buildAuthToken(t, tpmFake.signingKey, body)
+	res, err := chain.VerifyToken(context.Background(), req, tpmToken, body)
+	if err != nil {
+		t.Fatalf("valid TPM token failed in chain: %v", err)
+	}
+	if res.NodeName != testInstance {
+		t.Fatalf("TPM result NodeName = %q, want %q", res.NodeName, testInstance)
+	}
+
+	// 2. Bad TPM token fails and never reaches bare-metal Compute API.
+	wrongTPMKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generating wrong RSA key: %v", err)
+	}
+	badTPMToken := buildAuthToken(t, wrongTPMKey, body)
+	if _, err := chain.VerifyToken(context.Background(), req, badTPMToken, body); err == nil {
+		t.Fatalf("expected bad TPM token to be rejected")
+	}
+	if len(bmFake.requests) != 0 {
+		t.Fatalf("failed TPM token must not trigger bare-metal verifier lookups, got %v", bmFake.requests)
+	}
+
+	// 3. Valid bare-metal token succeeds via bare-metal verifier without triggering TPM API calls.
+	tpmReqsBefore := len(tpmFake.requests)
+	bmToken := buildBareMetalToken(t, bmKey, defaultBMTokenData(body, now))
+	bmRes, err := chain.VerifyToken(context.Background(), req, bmToken, body)
+	if err != nil {
+		t.Fatalf("valid bare-metal token failed in chain: %v", err)
+	}
+	if bmRes.NodeName != testBMInstance || bmRes.InstanceGroupName != testBMIG {
+		t.Fatalf("unexpected bare-metal verify result: %+v", bmRes)
+	}
+	if len(tpmFake.requests) != tpmReqsBefore {
+		t.Fatalf("bare-metal token must not trigger TPM verifier API calls")
 	}
 }

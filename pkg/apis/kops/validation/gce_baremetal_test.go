@@ -54,10 +54,20 @@ func TestGCEValidateClusterBareMetalBootstrap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generating RSA key: %v", err)
 	}
+	weakRSA, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatalf("generating weak RSA key: %v", err)
+	}
+	ecPrivDER, err := x509.MarshalECPrivateKey(ecKey)
+	if err != nil {
+		t.Fatalf("marshaling EC private key: %v", err)
+	}
+	ecPrivPEM := string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: ecPrivDER}))
 
 	ecPubPEM := generateTestPublicKeyPEM(t, &ecKey.PublicKey)
 	edPubPEM := generateTestPublicKeyPEM(t, edPub)
 	rsaPubPEM := generateTestPublicKeyPEM(t, &rsaKey.PublicKey)
+	weakRSAPubPEM := generateTestPublicKeyPEM(t, &weakRSA.PublicKey)
 
 	newCluster := func(bm *kops.GCEBareMetalBootstrapSpec) *kops.Cluster {
 		return &kops.Cluster{
@@ -240,6 +250,37 @@ func TestGCEValidateClusterBareMetalBootstrap(t *testing.T) {
 				},
 			},
 			wantErrSubstr: "instanceGroup",
+		},
+		{
+			name: "weak RSA key rejected",
+			bm: &kops.GCEBareMetalBootstrapSpec{
+				Enabled: ptr.To(true),
+				Instances: []kops.GCEBareMetalBootstrapInstance{
+					{
+						InstanceID:    "1234567890",
+						Zone:          "us-central1-a",
+						InstanceGroup: "nodes-metal",
+						PublicKey:     weakRSAPubPEM,
+					},
+				},
+			},
+			wantErrSubstr: "at least 2048 bits",
+		},
+		{
+			name: "private key pasted into publicKey rejected without leaking key bytes",
+			bm: &kops.GCEBareMetalBootstrapSpec{
+				Enabled: ptr.To(true),
+				Instances: []kops.GCEBareMetalBootstrapInstance{
+					{
+						InstanceID:    "1234567890",
+						Zone:          "us-central1-a",
+						InstanceGroup: "nodes-metal",
+						PublicKey:     ecPrivPEM,
+					},
+				},
+			},
+			wantErrSubstr:  "not a private key",
+			forbidInErrors: "BEGIN EC PRIVATE KEY",
 		},
 	}
 

@@ -2388,6 +2388,86 @@ func TestCrossValidateExternalInstanceGroup(t *testing.T) {
 			cluster:  awsCluster,
 			expected: []string{"Forbidden::spec.manager"},
 		},
+		{
+			desc:    "control plane role rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Role = kops.InstanceGroupRoleControlPlane
+				ig.Spec.Subnets = []string{"us-central1"}
+			},
+			expected: []string{"Forbidden::spec.role"},
+		},
+		{
+			desc:    "api server role rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Role = kops.InstanceGroupRoleAPIServer
+			},
+			expected: []string{"Forbidden::spec.role"},
+		},
+		{
+			desc:    "bastion role rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Role = kops.InstanceGroupRoleBastion
+			},
+			expected: []string{"Forbidden::spec.role"},
+		},
+		{
+			desc:    "empty zones rejected without cloud",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Zones = nil
+			},
+			expected: []string{"Required value::spec.zones"},
+		},
+		{
+			desc:    "empty zones rejected once with GCE cloud",
+			cluster: gceCluster,
+			cloud:   gceCloud,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Zones = []string{}
+			},
+			expected: []string{"Required value::spec.zones"},
+		},
+		{
+			desc:    "empty zone entry rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Zones = []string{"us-east1-b", ""}
+			},
+			expected: []string{"Invalid value::spec.zones[1]"},
+		},
+		{
+			desc:    "duplicate zone rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Zones = []string{"us-east1-b", "us-west1-a", "us-east1-b"}
+			},
+			expected: []string{"Duplicate value::spec.zones[2]"},
+		},
+		{
+			desc:    "malformed zones rejected",
+			cluster: gceCluster,
+			mutate: func(ig *kops.InstanceGroup) {
+				ig.Spec.Zones = []string{
+					"us-east1",
+					"us-east1-",
+					"us-east1-a-b",
+					"https://www.googleapis.com/compute/v1/projects/p/zones/us-east1-a",
+					"US-EAST1-A",
+					"us-east1-a ",
+				}
+			},
+			expected: []string{
+				"Invalid value::spec.zones[0]",
+				"Invalid value::spec.zones[1]",
+				"Invalid value::spec.zones[2]",
+				"Invalid value::spec.zones[3]",
+				"Invalid value::spec.zones[4]",
+				"Invalid value::spec.zones[5]",
+			},
+		},
 	}
 
 	for _, g := range grid {
@@ -2401,6 +2481,18 @@ func TestCrossValidateExternalInstanceGroup(t *testing.T) {
 		})
 	}
 
+	t.Run("composite node role rejected", func(t *testing.T) {
+		featureflag.ParseFlags("+ExperimentalRoles")
+		t.Cleanup(func() { featureflag.ParseFlags("-ExperimentalRoles") })
+
+		ig := newExternalIG()
+		ig.Spec.Role = "Node,APIServer"
+		errs := CrossValidateInstanceGroup(ig, gceCluster, nil, true)
+		testErrors(t, "composite node role", errs, []string{
+			"Forbidden::spec.role",
+			"Forbidden::spec.role",
+		})
+	})
 }
 
 // TestValidateInstanceGroupRoleCombinationsCloud covers the cloud gate directly, including the

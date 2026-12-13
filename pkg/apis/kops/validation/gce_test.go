@@ -301,6 +301,100 @@ func TestGCEValidateInstanceGroupSpec(t *testing.T) {
 			gceSpec:        &kops.GCEInstanceGroupSpec{TotalEgressBandwidthTier: new("TIER_1")},
 			expectedErrors: []string{invalidTier},
 		},
+		{
+			name:        "nested virtualization allowed on n4 Intel VM",
+			machineType: "n4-standard-8",
+			gceSpec:     &kops.GCEInstanceGroupSpec{EnableNestedVirtualization: new(true)},
+		},
+		{
+			name:        "nested virtualization allowed on n4d AMD VM",
+			machineType: "n4d-standard-8",
+			gceSpec:     &kops.GCEInstanceGroupSpec{EnableNestedVirtualization: new(true)},
+		},
+		{
+			name:        "nested virtualization allowed on c3 Intel VM with GVNIC and TIER_1",
+			machineType: "c3-standard-44",
+			gceSpec: &kops.GCEInstanceGroupSpec{
+				EnableNestedVirtualization: new(true),
+				NicType:                    new("GVNIC"),
+				TotalEgressBandwidthTier:   new("TIER_1"),
+			},
+		},
+		{
+			name:        "nested virtualization allowed on m4",
+			machineType: "m4-megamem-112",
+			gceSpec:     &kops.GCEInstanceGroupSpec{EnableNestedVirtualization: new(true)},
+		},
+		{
+			name:           "nested virtualization rejected on E2",
+			machineType:    "e2-medium",
+			gceSpec:        &kops.GCEInstanceGroupSpec{EnableNestedVirtualization: new(true)},
+			expectedErrors: []string{invalidNested},
+		},
+		{
+			name:           "nested virtualization rejected on Arm c4a",
+			machineType:    "c4a-standard-4",
+			gceSpec:        &kops.GCEInstanceGroupSpec{EnableNestedVirtualization: new(true)},
+			expectedErrors: []string{invalidNested},
+		},
+		{
+			name:           "nested virtualization rejected on Arm n4a",
+			machineType:    "n4a-standard-4",
+			gceSpec:        &kops.GCEInstanceGroupSpec{EnableNestedVirtualization: new(true)},
+			expectedErrors: []string{invalidNested},
+		},
+		{
+			name:           "nested virtualization rejected on Arm t2a",
+			machineType:    "t2a-standard-4",
+			gceSpec:        &kops.GCEInstanceGroupSpec{EnableNestedVirtualization: new(true)},
+			expectedErrors: []string{invalidNested},
+		},
+		{
+			name:           "nested virtualization rejected on non-N4D AMD n2d",
+			machineType:    "n2d-standard-8",
+			gceSpec:        &kops.GCEInstanceGroupSpec{EnableNestedVirtualization: new(true)},
+			expectedErrors: []string{invalidNested},
+		},
+		{
+			name:           "nested virtualization rejected on non-N4D AMD c3d",
+			machineType:    "c3d-standard-30",
+			gceSpec:        &kops.GCEInstanceGroupSpec{EnableNestedVirtualization: new(true)},
+			expectedErrors: []string{invalidNested},
+		},
+		{
+			name:           "nested virtualization rejected on non-N4D AMD c4d",
+			machineType:    "c4d-standard-48",
+			gceSpec:        &kops.GCEInstanceGroupSpec{EnableNestedVirtualization: new(true)},
+			expectedErrors: []string{invalidNested},
+		},
+		{
+			name:           "nested virtualization rejected on non-N4D AMD t2d",
+			machineType:    "t2d-standard-4",
+			gceSpec:        &kops.GCEInstanceGroupSpec{EnableNestedVirtualization: new(true)},
+			expectedErrors: []string{invalidNested},
+		},
+		{
+			name:           "nested virtualization rejected on memory-optimized m3",
+			machineType:    "m3-megamem-64",
+			gceSpec:        &kops.GCEInstanceGroupSpec{EnableNestedVirtualization: new(true)},
+			expectedErrors: []string{invalidNested},
+		},
+		{
+			name:           "nested virtualization rejected on bare metal",
+			machineType:    "c3-standard-192-metal",
+			gceSpec:        &kops.GCEInstanceGroupSpec{EnableNestedVirtualization: new(true)},
+			expectedErrors: []string{invalidNested},
+		},
+		{
+			name:        "explicit enableNestedVirtualization=false allowed on E2",
+			machineType: "e2-medium",
+			gceSpec:     &kops.GCEInstanceGroupSpec{EnableNestedVirtualization: new(false)},
+		},
+		{
+			name:        "explicit enableNestedVirtualization=false allowed on bare metal",
+			machineType: "c4a-highmem-96-metal",
+			gceSpec:     &kops.GCEInstanceGroupSpec{EnableNestedVirtualization: new(false)},
+		},
 	}
 
 	cluster := newGCECluster()

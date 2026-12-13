@@ -17,13 +17,84 @@ limitations under the License.
 package gce
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
+	compute "google.golang.org/api/compute/v1"
+	"google.golang.org/api/option"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/kops/pkg/apis/kops"
 	"k8s.io/kops/pkg/nodelabels"
 	"k8s.io/kops/upup/pkg/fi/cloudup/gce"
+	gcetpm "k8s.io/kops/upup/pkg/fi/cloudup/gce/tpm"
 )
+
+func TestIdentifyExternalWorkerIgnoresControlPlaneTags(t *testing.T) {
+	const (
+		cluster = "cluster.example.com"
+		zone    = "us-east1-b"
+		project = "worker-project"
+	)
+	mux := http.NewServeMux()
+	serve := func(path string, value any) {
+		mux.HandleFunc("/projects/"+project+path, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(value); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	serve("/zones/"+zone+"/instances/worker", &compute.Instance{
+		Name: "worker", Id: 42, Status: "RUNNING", Zone: zone,
+		Metadata: &compute.Metadata{Items: []*compute.MetadataItems{
+			{Key: "created-by", Value: new("workers")},
+		}},
+		Tags: &compute.Tags{Items: []string{gce.TagForRole(cluster, kops.InstanceGroupRoleControlPlane)}},
+	})
+	serve("/zones/"+zone+"/instanceGroupManagers/workers/listManagedInstances", &compute.InstanceGroupManagersListManagedInstancesResponse{
+		ManagedInstances: []*compute.ManagedInstance{{
+			Id: 42,
+			Version: &compute.ManagedInstanceVersion{
+				InstanceTemplate: "https://www.googleapis.com/compute/v1/projects/" + project + "/global/instanceTemplates/worker",
+			},
+		}},
+	})
+	serve("/global/instanceTemplates/worker", &compute.InstanceTemplate{
+		Properties: &compute.InstanceProperties{Metadata: &compute.Metadata{Items: []*compute.MetadataItems{
+			{Key: "cluster-name", Value: new(cluster)},
+			{Key: "kops-k8s-io-instance-group-manager", Value: new("External")},
+			{Key: MetadataKeyInstanceGroupName, Value: new("remote")},
+		}}},
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	ctx := context.Background()
+	service, err := compute.NewService(ctx, option.WithEndpoint(server.URL+"/"), option.WithoutAuthentication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	identifier := &nodeIdentifier{
+		computeService: service, project: project, clusterName: cluster,
+		placement: &gcetpm.TPMVerifierOptions{
+			Region: "us-central1", Regions: []string{"us-central1", "us-east1"},
+			ExternalWorkerGroups: map[string][]string{"remote": {zone}},
+		},
+	}
+	info, err := identifier.IdentifyNode(ctx, &corev1.Node{
+		Spec: corev1.NodeSpec{ProviderID: "gce://" + project + "/" + zone + "/worker"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{nodelabels.RoleLabelNode16: "", kops.NodeLabelInstanceGroup: "remote"}
+	if !reflect.DeepEqual(info.Labels, want) {
+		t.Errorf("got labels %v, want %v", info.Labels, want)
+	}
+}
 
 // TestNodeLabelsForTags covers the mapping kops-controller uses to label nodes on GCE. The role
 // labels BuildNodeLabels computes are applied here, not by the kubelet, so a role missing from

@@ -800,8 +800,22 @@ resource "google_compute_target_pool" "api-minimal-gce-split-cp-example-com" {
   name          = "api-minimal-gce-split-cp-example-com"
 }
 
+removed {
+  from = google_project_iam_binding.serviceaccount-control-plane
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = google_project_iam_member.serviceaccount-control-plane
+  lifecycle {
+    destroy = false
+  }
+}
+
 terraform {
-  required_version = ">= 0.15.0"
+  required_version = ">= 1.7.0"
   required_providers {
     aws = {
       "configuration_aliases" = [aws.files]

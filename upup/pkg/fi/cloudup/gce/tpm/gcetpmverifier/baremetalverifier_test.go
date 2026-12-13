@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -282,6 +283,159 @@ func TestBareMetalVerifierPositive(t *testing.T) {
 			}
 			if len(res.CertificateNames) != 1 || res.CertificateNames[0] != "10.20.0.15" {
 				t.Errorf("CertificateNames = %v, want [10.20.0.15]", res.CertificateNames)
+			}
+		})
+	}
+}
+
+func TestBareMetalVerifierDenials(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	body := []byte(`{"apiVersion":"kops/v1alpha2","includeNodeConfig":true}`)
+
+	validKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generating ECDSA key: %v", err)
+	}
+	otherKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generating second ECDSA key: %v", err)
+	}
+	validPubPEM := encodePublicKeyPEM(t, validKey.Public())
+
+	tests := []struct {
+		name               string
+		signer             crypto.Signer
+		mutateToken        func(d *gcetpm.BareMetalAuthTokenData)
+		verifyBody         []byte
+		mutateFake         func(f *fakeBMComputeAPI)
+		ig                 *kops.InstanceGroup
+		igErr              error
+		wantErr            string
+		expectNoAPILookups bool
+	}{
+		{
+			name:               "wrong signature rejected before any API or IG lookups",
+			signer:             otherKey,
+			wantErr:            "failed to verify claim signature",
+			expectNoAPILookups: true,
+		},
+		{
+			name:               "replayed token across different request body rejected",
+			verifyBody:         []byte(`{"apiVersion":"kops/v1alpha2","certs":{"kubelet":"attacker-csr"}}`),
+			wantErr:            "incorrect RequestHash",
+			expectNoAPILookups: true,
+		},
+		{
+			name: "expired timestamp rejected",
+			mutateToken: func(d *gcetpm.BareMetalAuthTokenData) {
+				d.Timestamp = now.Add(-301 * time.Second).Unix()
+			},
+			wantErr:            "incorrect Timestamp",
+			expectNoAPILookups: true,
+		},
+		{
+			name: "future timestamp rejected",
+			mutateToken: func(d *gcetpm.BareMetalAuthTokenData) {
+				d.Timestamp = now.Add(301 * time.Second).Unix()
+			},
+			wantErr:            "incorrect Timestamp",
+			expectNoAPILookups: true,
+		},
+		{
+			name: "wrong audience rejected",
+			mutateToken: func(d *gcetpm.BareMetalAuthTokenData) {
+				d.Audience = gcetpm.AudienceNodeAuthentication
+			},
+			wantErr:            "incorrect Audience",
+			expectNoAPILookups: true,
+		},
+		{
+			name: "wrong cluster in token rejected",
+			mutateToken: func(d *gcetpm.BareMetalAuthTokenData) {
+				d.ClusterName = "other.example.com"
+			},
+			wantErr:            "clusterName does not match expected",
+			expectNoAPILookups: true,
+		},
+		{
+			name: "wrong project in token rejected",
+			mutateToken: func(d *gcetpm.BareMetalAuthTokenData) {
+				d.GCPProjectID = "other-project"
+			},
+			wantErr:            "projectID does not match expected",
+			expectNoAPILookups: true,
+		},
+		{
+			name: "unpinned instance ID rejected",
+			mutateToken: func(d *gcetpm.BareMetalAuthTokenData) {
+				d.InstanceID = "1111111111111111111"
+			},
+			wantErr:            "not pinned for bootstrap",
+			expectNoAPILookups: true,
+		},
+		{
+			name: "pinned instance ID in wrong zone rejected",
+			mutateToken: func(d *gcetpm.BareMetalAuthTokenData) {
+				d.Zone = "europe-west4-a"
+			},
+			wantErr:            "not pinned for bootstrap",
+			expectNoAPILookups: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := defaultFakeBMComputeAPI(gcetpm.MachineTypeC3Highmem192Metal)
+			if tc.mutateFake != nil {
+				tc.mutateFake(fake)
+			}
+
+			igCalls := 0
+			igGetter := func(ctx context.Context, name string) (*kops.InstanceGroup, error) {
+				igCalls++
+				if tc.igErr != nil {
+					return nil, tc.igErr
+				}
+				if tc.ig != nil {
+					return tc.ig, nil
+				}
+				return &kops.InstanceGroup{
+					ObjectMeta: metav1.ObjectMeta{Name: testBMIG},
+					Spec:       kops.InstanceGroupSpec{Role: kops.InstanceGroupRoleNode, Manager: kops.InstanceManagerExternal, Zones: []string{testBMZone}},
+				}, nil
+			}
+
+			verifier := newTestBMVerifier(t, fake, validPubPEM, igGetter, now)
+			signer := crypto.Signer(validKey)
+			if tc.signer != nil {
+				signer = tc.signer
+			}
+			data := defaultBMTokenData(body, now)
+			if tc.mutateToken != nil {
+				tc.mutateToken(&data)
+			}
+			token := buildBareMetalToken(t, signer, data)
+
+			verifyBody := body
+			if tc.verifyBody != nil {
+				verifyBody = tc.verifyBody
+			}
+
+			req := httptest.NewRequest(http.MethodPost, "/bootstrap", nil)
+			res, err := verifier.VerifyToken(context.Background(), req, token, verifyBody)
+			if err == nil {
+				t.Fatalf("expected error containing %q, got result %+v", tc.wantErr, res)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected error containing %q, got %q", tc.wantErr, err.Error())
+			}
+			if tc.expectNoAPILookups {
+				if len(fake.requests) != 0 {
+					t.Errorf("expected zero Compute API requests on pre-auth denial, got %v", fake.requests)
+				}
+				if igCalls != 0 {
+					t.Errorf("expected zero IG lookups on pre-auth denial, got %d", igCalls)
+				}
 			}
 		})
 	}

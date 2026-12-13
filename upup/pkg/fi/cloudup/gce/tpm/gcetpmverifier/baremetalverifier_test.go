@@ -19,6 +19,11 @@ package gcetpmverifier
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -226,4 +231,58 @@ func newTestBMVerifier(t *testing.T, fake *fakeBMComputeAPI, pubPEM string, igGe
 	}
 	v.now = func() time.Time { return now }
 	return v
+}
+
+func TestBareMetalVerifierPositive(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	body := []byte(`{"apiVersion":"kops/v1alpha2","includeNodeConfig":true}`)
+
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generating ECDSA key: %v", err)
+	}
+	_, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generating Ed25519 key: %v", err)
+	}
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generating RSA key: %v", err)
+	}
+
+	tests := []struct {
+		name        string
+		machineType string
+		signer      crypto.Signer
+	}{
+		{name: "c3-highmem-192-metal with ECDSA P-256", machineType: gcetpm.MachineTypeC3Highmem192Metal, signer: ecKey},
+		{name: "c4-standard-288-metal with Ed25519", machineType: gcetpm.MachineTypeC4Standard288Metal, signer: edPriv},
+		{name: "c3-highmem-192-metal with RSA-2048", machineType: gcetpm.MachineTypeC3Highmem192Metal, signer: rsaKey},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := defaultFakeBMComputeAPI(tc.machineType)
+			verifier := newTestBMVerifier(t, fake, encodePublicKeyPEM(t, tc.signer.Public()), nil, now)
+
+			token := buildBareMetalToken(t, tc.signer, defaultBMTokenData(body, now))
+			req := httptest.NewRequest(http.MethodPost, "/bootstrap", nil)
+			res, err := verifier.VerifyToken(context.Background(), req, token, body)
+			if err != nil {
+				t.Fatalf("VerifyToken unexpected error: %v", err)
+			}
+			if res.NodeName != testBMInstance {
+				t.Errorf("NodeName = %q, want %q", res.NodeName, testBMInstance)
+			}
+			if res.InstanceGroupName != testBMIG {
+				t.Errorf("InstanceGroupName = %q, want %q", res.InstanceGroupName, testBMIG)
+			}
+			if res.CAPIMachine != nil {
+				t.Errorf("CAPIMachine = %v, want nil", res.CAPIMachine)
+			}
+			if len(res.CertificateNames) != 1 || res.CertificateNames[0] != "10.20.0.15" {
+				t.Errorf("CertificateNames = %v, want [10.20.0.15]", res.CertificateNames)
+			}
+		})
+	}
 }

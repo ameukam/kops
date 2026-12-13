@@ -63,7 +63,7 @@ func (s *mockCloudResourceManagerService) RoundTrip(request *http.Request) (*htt
 				verb := projectTokens[1]
 
 				if request.Method == "POST" && verb == "getIamPolicy" {
-					return s.projects.getIAMPolicy(projectID)
+					return s.projects.getIAMPolicy(projectID, request)
 				}
 
 				if request.Method == "POST" && verb == "setIamPolicy" {

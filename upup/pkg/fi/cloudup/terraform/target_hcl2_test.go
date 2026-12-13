@@ -25,6 +25,33 @@ import (
 	"k8s.io/kops/upup/pkg/fi/cloudup/terraformWriter"
 )
 
+func TestWriteRemoved(t *testing.T) {
+	buf := &bytes.Buffer{}
+	writeRemoved(buf, []string{
+		"google_project_iam_binding.serviceaccount-control-plane",
+		"google_project_iam_binding.serviceaccount-node",
+	})
+
+	actual := strings.TrimSpace(buf.String())
+	expected := strings.TrimSpace(`
+removed {
+  from = google_project_iam_binding.serviceaccount-control-plane
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = google_project_iam_binding.serviceaccount-node
+  lifecycle {
+    destroy = false
+  }
+}`)
+	if actual != expected {
+		t.Errorf("unexpected removed blocks:\n%s", diff.FormatDiff(expected, actual))
+	}
+}
+
 func TestWriteLocalsOutputs(t *testing.T) {
 	cases := []struct {
 		name     string

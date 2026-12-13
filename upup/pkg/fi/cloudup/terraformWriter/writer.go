@@ -25,6 +25,7 @@ import (
 	"sync"
 
 	"k8s.io/klog/v2"
+	"k8s.io/kops/pkg/collections"
 )
 
 type TerraformWriter struct {
@@ -34,6 +35,9 @@ type TerraformWriter struct {
 	dataSources []*terraformDataSource
 	// resources is a list of TF items that should be created
 	resources []*terraformResource
+	// removedResources is the set of TF resource addresses that should leave the state
+	// while the remote objects are kept.
+	removedResources collections.Set[string]
 	// outputs is a list of our TF output variables
 	outputs map[string]*terraformOutputVariable
 
@@ -85,6 +89,7 @@ func sanitizeName(name string) string {
 func (t *TerraformWriter) InitTerraformWriter() {
 	t.Files = make(map[string][]byte)
 	t.outputs = make(map[string]*terraformOutputVariable)
+	t.removedResources = collections.NewSet[string]()
 }
 
 func (t *TerraformWriter) AddFileBytes(resourceType string, resourceName string, key string, data []byte, base64 bool) (*Literal, error) {
@@ -171,6 +176,15 @@ func (t *TerraformWriter) RenderResource(resourceType string, resourceName strin
 	return nil
 }
 
+// RenderRemovedResource makes Terraform stop tracking a resource that kOps no longer renders,
+// without destroying the remote object.
+func (t *TerraformWriter) RenderRemovedResource(resourceType string, resourceName string) {
+	t.mutex.Lock()
+	defer t.mutex.Unlock()
+
+	t.removedResources.Insert(resourceType + "." + sanitizeName(resourceName))
+}
+
 func (t *TerraformWriter) AddOutputVariable(key string, literal *Literal) error {
 	v := &terraformOutputVariable{
 		Key:   key,
@@ -249,6 +263,11 @@ func (t *TerraformWriter) GetResourcesByType() (map[string]map[string]interface{
 	}
 
 	return resourcesByType, nil
+}
+
+// GetRemovedResources returns the addresses of the resources to remove from the state, in sorted order.
+func (t *TerraformWriter) GetRemovedResources() []string {
+	return collections.SortedList(t.removedResources)
 }
 
 func (t *TerraformWriter) GetOutputs() (map[string]OutputValue, error) {

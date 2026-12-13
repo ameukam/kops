@@ -23,6 +23,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestGetRemovedResources(t *testing.T) {
+	target := TerraformWriter{}
+	target.InitTerraformWriter()
+
+	target.RenderRemovedResource("google_project_iam_binding", "serviceaccount-node")
+	target.RenderRemovedResource("google_project_iam_binding", "serviceaccount.control-plane")
+	// Removing the same resource twice is a single request.
+	target.RenderRemovedResource("google_project_iam_binding", "serviceaccount.control-plane")
+	target.RenderRemovedResource("aws_route", "0.0.0.0/0")
+
+	// The names get the same sanitization as the names of rendered resources.
+	expected := []string{
+		"aws_route.prefix_0-0-0-0--0",
+		"google_project_iam_binding.serviceaccount-control-plane",
+		"google_project_iam_binding.serviceaccount-node",
+	}
+	assert.Equal(t, expected, target.GetRemovedResources())
+}
+
 func TestGetOutputs(t *testing.T) {
 	cases := []struct {
 		name        string

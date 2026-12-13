@@ -57,7 +57,10 @@ func (t *TerraformTarget) finishHCL2() error {
 
 	t.writeDataSources(buf, dataSourcesByType)
 
-	t.writeTerraform(buf)
+	removedResources := t.GetRemovedResources()
+	writeRemoved(buf, removedResources)
+
+	t.writeTerraform(buf, len(removedResources) != 0)
 
 	t.Files["kubernetes.tf"] = buf.Bytes()
 
@@ -223,9 +226,44 @@ func (t *TerraformTarget) writeDataSources(buf *bytes.Buffer, dataSourcesByType 
 	}
 }
 
-func (t *TerraformTarget) writeTerraform(buf *bytes.Buffer) {
+type removed struct {
+	From      *terraformWriter.Literal `cty:"from"`
+	Lifecycle *removedLifecycle        `cty:"lifecycle"`
+}
+
+type removedLifecycle struct {
+	Destroy bool `cty:"destroy"`
+}
+
+// writeRemoved creates a removed block for each resource address, so that Terraform
+// stops tracking the resource without destroying the remote object.
+// Example:
+//
+//	removed {
+//	  from = google_project_iam_binding.serviceaccount-control-plane
+//	  lifecycle {
+//	    destroy = false
+//	  }
+//	}
+func writeRemoved(buf *bytes.Buffer, addresses []string) {
+	for _, address := range addresses {
+		toElement(&removed{
+			From:      terraformWriter.LiteralTokens(address),
+			Lifecycle: &removedLifecycle{Destroy: false},
+		}).Write(buf, 0, "removed")
+		buf.WriteString("\n")
+	}
+}
+
+func (t *TerraformTarget) writeTerraform(buf *bytes.Buffer, hasRemoved bool) {
+	requiredVersion := ">= 0.15.0"
+	if hasRemoved {
+		// Terraform supports removed blocks from version 1.7.
+		requiredVersion = ">= 1.7.0"
+	}
+
 	buf.WriteString("terraform {\n")
-	buf.WriteString("  required_version = \">= 0.15.0\"\n")
+	fmt.Fprintf(buf, "  required_version = %q\n", requiredVersion)
 	buf.WriteString("  required_providers {\n")
 
 	providers := make(map[string]bool)

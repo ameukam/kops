@@ -19,7 +19,25 @@ package ami
 import "testing"
 
 func TestSSHUser(t *testing.T) {
-	if got := SSHUser(OwnerDebian, ""); got != "admin" {
-		t.Errorf("Debian SSH user = %q, want admin", got)
+	cases := []struct {
+		name     string
+		ownerID  string
+		image    string
+		expected string
+	}{
+		{name: "amazon linux 2023", ownerID: OwnerAmazonLinux2023, expected: "ec2-user"},
+		{name: "redhat", ownerID: OwnerRedhat, expected: "ec2-user"},
+		{name: "debian", ownerID: OwnerDebian, expected: "admin"},
+		{name: "ubuntu", ownerID: OwnerUbuntu, expected: "ubuntu"},
+		{name: "flatcar", ownerID: OwnerFlatcar, expected: "core"},
+		{name: "rocky linux", ownerID: OwnerRockyLinux, expected: "rocky"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if actual := SSHUser(tc.ownerID, tc.image); actual != tc.expected {
+				t.Errorf("SSHUser(owner=%q, name=%q) = %q, expected %q", tc.ownerID, tc.image, actual, tc.expected)
+			}
+		})
 	}
 }

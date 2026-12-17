@@ -17,6 +17,8 @@ limitations under the License.
 package openstack
 
 import (
+	"slices"
+
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/servers"
 	"k8s.io/kops/pkg/resources"
 	"k8s.io/kops/upup/pkg/fi"
@@ -66,6 +68,23 @@ func dumpInstance(op *resources.DumpOperation, r *resources.Resource) error {
 	if role := server.Metadata["KopsRole"]; role != "" {
 		i.Roles = []string{role}
 	}
+	for network, raw := range server.Addresses {
+		addrs, _ := raw.([]any)
+		for _, addr := range addrs {
+			fields, _ := addr.(map[string]any)
+			ip, _ := fields["addr"].(string)
+			if ip == "" {
+				continue
+			}
+			if fields["OS-EXT-IPS:type"] == "floating" {
+				i.PublicAddresses = append(i.PublicAddresses, ip)
+			} else if network == server.Metadata[openstack.TagKopsNetwork] || server.Metadata[openstack.TagKopsNetwork] == "" {
+				i.PrivateAddresses = append(i.PrivateAddresses, ip)
+			}
+		}
+	}
+	slices.Sort(i.PublicAddresses)
+	slices.Sort(i.PrivateAddresses)
 	op.Dump.Instances = append(op.Dump.Instances, i)
 	return nil
 }

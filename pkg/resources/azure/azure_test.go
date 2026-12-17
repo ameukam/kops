@@ -57,6 +57,7 @@ func TestBuildDumpRetainsAzureVMsOnNICListFailure(t *testing.T) {
 		AzureCloud: azuretasks.NewMockAzureCloud("eastus"),
 		err:        errors.New("NIC listing denied"),
 	}
+
 	inventory := make(map[string]*resources.Resource)
 	for i, user := range []string{"alice", "bob"} {
 		name := fmt.Sprintf("vm-%d", i)
@@ -68,13 +69,24 @@ func TestBuildDumpRetainsAzureVMsOnNICListFailure(t *testing.T) {
 				Properties: &compute.VirtualMachineScaleSetVMProperties{
 					OSProfile: &compute.OSProfile{ComputerName: to.Ptr(name), AdminUsername: to.Ptr(user)},
 				},
+				Tags: map[string]*string{azure.TagNameRolePrefix + azure.TagRoleControlPlane: to.Ptr("1")},
 			},
 		}
 	}
 
-	_, err := resources.BuildDump(t.Context(), cloud, inventory)
+	dump, err := resources.BuildDump(t.Context(), cloud, inventory)
 	if !errors.Is(err, cloud.err) || strings.Count(err.Error(), cloud.err.Error()) != 1 {
 		t.Errorf("expected one NIC listing error, got %v", err)
+	}
+	if cloud.calls != 1 {
+		t.Errorf("NIC list calls = %d, want 1", cloud.calls)
+	}
+	want := []*resources.Instance{
+		{Name: "vm-0", SSHUser: "alice", SSHUserSource: resources.SSHUserInstanceMetadata, Roles: []string{"control-plane"}},
+		{Name: "vm-1", SSHUser: "bob", SSHUserSource: resources.SSHUserInstanceMetadata, Roles: []string{"control-plane"}},
+	}
+	if !reflect.DeepEqual(dump.Instances, want) {
+		t.Errorf("instances = %+v, want %+v", dump.Instances, want)
 	}
 }
 

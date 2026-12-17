@@ -112,15 +112,6 @@ const TagNameSubnetPublicELB = "kubernetes.io/role/elb"
 
 const tagNameDetachedInstance = "kops.k8s.io/detached-from-asg"
 
-const (
-	WellKnownAccountAmazonLinux2023 = "137112412989"
-	WellKnownAccountDebian          = "136693071363"
-	WellKnownAccountFlatcar         = "075585003325"
-	WellKnownAccountRedhat          = "309956199498"
-	WellKnownAccountUbuntu          = "099720109477"
-	WellKnownAccountRockyLinux      = "792107900819"
-)
-
 const instanceInServiceState = "InService"
 
 // AWSErrCodeInvalidAction is returned in AWS partitions that don't support certain actions

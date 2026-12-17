@@ -19,6 +19,7 @@ package gce
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -121,6 +122,31 @@ func DumpManagedInstance(op *resources.DumpOperation, r *resources.Resource) err
 	op.Dump.Resources = append(op.Dump.Resources, instanceDetails)
 
 	return nil
+}
+
+var sshLoginPattern = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.-]{0,31}$`)
+
+func sshUserFromMetadata(metadata *compute.Metadata) string {
+	if metadata == nil {
+		return ""
+	}
+	var user string
+	for _, item := range metadata.Items {
+		if item == nil || item.Key != "ssh-keys" || item.Value == nil {
+			continue
+		}
+		for line := range strings.SplitSeq(*item.Value, "\n") {
+			name, _, ok := strings.Cut(line, ":")
+			if !ok || name == user || !sshLoginPattern.MatchString(name) {
+				continue
+			}
+			if user != "" {
+				return ""
+			}
+			user = name
+		}
+	}
+	return user
 }
 
 // getDumpState gets the dumpState from the dump context, or creates one if not yet initialized

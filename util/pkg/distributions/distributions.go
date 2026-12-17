@@ -19,6 +19,7 @@ package distributions
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"k8s.io/klog/v2"
 )
@@ -117,6 +118,31 @@ func (d *Distribution) HasDNF() bool {
 		klog.Warningf("unknown project for HasDNF (%q), assuming does support dnf", d.project)
 		return true
 	}
+}
+
+// DefaultSSHUser returns the primary login for a known distribution name,
+// cloud image name or Kubernetes Node OSImage. Provider-specific accounts
+// take precedence over this convention.
+func DefaultSSHUser(image string) string {
+	name := strings.ToLower(strings.TrimSpace(image))
+	switch {
+	case strings.HasPrefix(name, "amazon linux "):
+		name = "amazonlinux"
+	case strings.HasPrefix(name, "red hat enterprise linux"):
+		name = "rhel"
+	case strings.HasPrefix(name, "fedora coreos"):
+		return "core"
+	}
+	if i := strings.IndexAny(name, " -_/"); i >= 0 {
+		name = name[:i]
+	}
+	switch name {
+	case "amzn", "al2023", "al2027":
+		name = "amazonlinux"
+	case "fedora":
+		return "fedora"
+	}
+	return primaryUser(name)
 }
 
 func primaryUser(project string) string {

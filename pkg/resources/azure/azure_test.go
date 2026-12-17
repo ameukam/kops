@@ -17,6 +17,7 @@ limitations under the License.
 package azure
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"slices"
@@ -32,6 +33,21 @@ import (
 	"k8s.io/kops/upup/pkg/fi/cloudup/azure"
 	"k8s.io/kops/upup/pkg/fi/cloudup/azuretasks"
 )
+
+type failingNICCloud struct {
+	azure.AzureCloud
+	calls int
+	err   error
+}
+
+func (c *failingNICCloud) NetworkInterface() azure.NetworkInterfacesClient {
+	return c
+}
+
+func (c *failingNICCloud) ListScaleSetsNetworkInterfaces(context.Context, string, string) ([]*network.Interface, error) {
+	c.calls++
+	return nil, c.err
+}
 
 func TestListResourcesAzure(t *testing.T) {
 	const (

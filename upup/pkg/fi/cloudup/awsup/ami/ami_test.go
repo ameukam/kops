@@ -31,6 +31,21 @@ func TestSSHUser(t *testing.T) {
 		{name: "ubuntu", ownerID: OwnerUbuntu, expected: "ubuntu"},
 		{name: "flatcar", ownerID: OwnerFlatcar, expected: "core"},
 		{name: "rocky linux", ownerID: OwnerRockyLinux, expected: "rocky"},
+		{name: "owner alias", ownerID: "debian", image: "custom", expected: "admin"},
+		{name: "copied Flatcar", ownerID: "123456789012", image: "Flatcar-stable-1234-hvm", expected: "core"},
+		{name: "copied Amazon Linux", ownerID: "123456789012", image: "al2027-preview-ami-2027", expected: "ec2-user"},
+		{
+			name:     "centos is matched on the image name",
+			ownerID:  "123456789012",
+			image:    "CentOS-Stream-ec2-9-20260101.0.x86_64",
+			expected: "centos",
+		},
+		{
+			name:     "an unrecognized image has no known user",
+			ownerID:  "123456789012",
+			image:    "my-custom-image",
+			expected: "",
+		},
 	}
 
 	for _, tc := range cases {

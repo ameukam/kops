@@ -17,6 +17,7 @@ limitations under the License.
 package resources
 
 import (
+	"context"
 	"errors"
 	"testing"
 )
@@ -44,5 +45,15 @@ func TestBuildDumpPartial(t *testing.T) {
 	}
 	if d == nil || len(d.Instances) != 2 || d.Instances[0].Name != "a" || d.Instances[1].Name != "b" {
 		t.Fatalf("BuildDump() instances = %+v, want sorted [a, b]", d)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	d, err = BuildDump(ctx, nil, trackers)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("BuildDump(canceled) err = %v, want context.Canceled", err)
+	}
+	if len(d.Instances) != 0 {
+		t.Fatalf("BuildDump(canceled) instances = %+v, want empty", d.Instances)
 	}
 }

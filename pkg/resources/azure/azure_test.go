@@ -18,9 +18,11 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
@@ -47,6 +49,33 @@ func (c *failingNICCloud) NetworkInterface() azure.NetworkInterfacesClient {
 func (c *failingNICCloud) ListScaleSetsNetworkInterfaces(context.Context, string, string) ([]*network.Interface, error) {
 	c.calls++
 	return nil, c.err
+}
+
+func TestBuildDumpRetainsAzureVMsOnNICListFailure(t *testing.T) {
+	const vmssID = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Compute/virtualMachineScaleSets/vmss"
+	cloud := &failingNICCloud{
+		AzureCloud: azuretasks.NewMockAzureCloud("eastus"),
+		err:        errors.New("NIC listing denied"),
+	}
+	inventory := make(map[string]*resources.Resource)
+	for i, user := range []string{"alice", "bob"} {
+		name := fmt.Sprintf("vm-%d", i)
+		inventory[name] = &resources.Resource{
+			ID:     fmt.Sprintf("%s/virtualMachines/%d", vmssID, i),
+			Type:   typeVMScaleSetVM,
+			Dumper: DumpVMScaleSetVM,
+			Obj: &compute.VirtualMachineScaleSetVM{
+				Properties: &compute.VirtualMachineScaleSetVMProperties{
+					OSProfile: &compute.OSProfile{ComputerName: to.Ptr(name), AdminUsername: to.Ptr(user)},
+				},
+			},
+		}
+	}
+
+	_, err := resources.BuildDump(t.Context(), cloud, inventory)
+	if !errors.Is(err, cloud.err) || strings.Count(err.Error(), cloud.err.Error()) != 1 {
+		t.Errorf("expected one NIC listing error, got %v", err)
+	}
 }
 
 func TestListResourcesAzure(t *testing.T) {

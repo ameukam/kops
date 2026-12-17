@@ -25,3 +25,23 @@ const (
 	OwnerUbuntu          = "099720109477"
 	OwnerRockyLinux      = "792107900819"
 )
+
+// ResolveOwnerAlias maps a well-known image owner alias (e.g. "ubuntu") to its
+// AWS account ID. Unrecognized owners are returned unchanged.
+func ResolveOwnerAlias(owner string) string {
+	switch owner {
+	case "amazon", "amazon.com":
+		return OwnerAmazonLinux2023
+	case "debian", "debian11":
+		return OwnerDebian
+	case "flatcar":
+		return OwnerFlatcar
+	case "redhat", "redhat.com":
+		return OwnerRedhat
+	case "ubuntu":
+		return OwnerUbuntu
+	case "rocky", "rockylinux":
+		return OwnerRockyLinux
+	}
+	return owner
+}

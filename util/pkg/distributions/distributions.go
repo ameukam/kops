@@ -119,6 +119,21 @@ func (d *Distribution) HasDNF() bool {
 	}
 }
 
+func primaryUser(project string) string {
+	switch project {
+	case "debian":
+		return "admin"
+	case "ubuntu", "centos", "rocky":
+		return project
+	case "rhel", "amazonlinux":
+		return "ec2-user"
+	case "flatcar":
+		return "core"
+	default:
+		return ""
+	}
+}
+
 // DefaultUsers returns the name of the system users for this distribution
 func (d *Distribution) DefaultUsers() ([]string, error) {
 	switch d.project {

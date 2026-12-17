@@ -61,6 +61,7 @@ import (
 	identity_aws "k8s.io/kops/pkg/nodeidentity/aws"
 	"k8s.io/kops/pkg/resources/spotinst"
 	"k8s.io/kops/upup/pkg/fi"
+	"k8s.io/kops/upup/pkg/fi/cloudup/awsup/ami"
 	"k8s.io/kops/util/pkg/awsinterfaces"
 )
 
@@ -1871,7 +1872,7 @@ func resolveImage(ctx context.Context, ssmClient awsinterfaces.SSMAPI, ec2Client
 			request.Owners = []string{"self"}
 			request.Filters = append(request.Filters, NewEC2Filter("name", name))
 		} else if len(tokens) == 2 {
-			owner := ResolveImageOwnerAlias(tokens[0])
+			owner := ami.ResolveOwnerAlias(tokens[0])
 
 			request.Owners = []string{owner}
 			request.Filters = append(request.Filters, NewEC2Filter("name", tokens[1]))
@@ -1906,26 +1907,6 @@ func resolveImage(ctx context.Context, ssmClient awsinterfaces.SSMAPI, ec2Client
 
 	klog.V(4).Infof("Resolved image %q", aws.ToString(image.ImageId))
 	return image, nil
-}
-
-// ResolveImageOwnerAlias maps a well-known image owner alias (e.g. "ubuntu") to its
-// AWS account ID. Unrecognized owners are returned unchanged.
-func ResolveImageOwnerAlias(owner string) string {
-	switch owner {
-	case "amazon", "amazon.com":
-		return WellKnownAccountAmazonLinux2023
-	case "debian", "debian11":
-		return WellKnownAccountDebian
-	case "flatcar":
-		return WellKnownAccountFlatcar
-	case "redhat", "redhat.com":
-		return WellKnownAccountRedhat
-	case "ubuntu":
-		return WellKnownAccountUbuntu
-	case "rocky", "rockylinux":
-		return WellKnownAccountRockyLinux
-	}
-	return owner
 }
 
 func (c *awsCloudImplementation) DescribeAvailabilityZones() ([]ec2types.AvailabilityZone, error) {

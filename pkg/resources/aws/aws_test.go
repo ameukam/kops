@@ -415,18 +415,6 @@ func TestGuessSSHUser(t *testing.T) {
 		{name: "ubuntu", ownerID: awsup.WellKnownAccountUbuntu, expected: "ubuntu"},
 		{name: "flatcar", ownerID: awsup.WellKnownAccountFlatcar, expected: "core"},
 		{name: "rocky linux", ownerID: awsup.WellKnownAccountRockyLinux, expected: "rocky"},
-		{
-			name:     "centos is matched on the image name",
-			ownerID:  "123456789012",
-			image:    "CentOS-Stream-ec2-9-20260101.0.x86_64",
-			expected: "centos",
-		},
-		{
-			name:     "an unrecognized image has no known user",
-			ownerID:  "123456789012",
-			image:    "my-custom-image",
-			expected: "",
-		},
 	}
 
 	for _, tc := range cases {

@@ -45,9 +45,11 @@ func (os *clusterDiscoveryOS) ListInstances() ([]*resources.Resource, error) {
 			resourceTrackers = append(resourceTrackers, floatingIPs...)
 
 			resourceTracker := &resources.Resource{
-				Name: instance.Name,
-				ID:   instance.ID,
-				Type: typeInstance,
+				Name:   instance.Name,
+				ID:     instance.ID,
+				Type:   typeInstance,
+				Dumper: dumpInstance,
+				Obj:    instance,
 				Deleter: func(cloud fi.Cloud, r *resources.Resource) error {
 					return cloud.(openstack.OpenstackCloud).DeleteInstanceWithID(r.ID)
 				},
@@ -56,4 +58,14 @@ func (os *clusterDiscoveryOS) ListInstances() ([]*resources.Resource, error) {
 		}
 	}
 	return resourceTrackers, nil
+}
+
+func dumpInstance(op *resources.DumpOperation, r *resources.Resource) error {
+	server := r.Obj.(servers.Server)
+	i := &resources.Instance{Name: server.ID}
+	if role := server.Metadata["KopsRole"]; role != "" {
+		i.Roles = []string{role}
+	}
+	op.Dump.Instances = append(op.Dump.Instances, i)
+	return nil
 }

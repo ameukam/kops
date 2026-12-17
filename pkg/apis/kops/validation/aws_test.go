@@ -27,6 +27,7 @@ import (
 	"k8s.io/kops/cloudmock/aws/mockec2"
 
 	"k8s.io/kops/upup/pkg/fi/cloudup/awsup"
+	"k8s.io/kops/upup/pkg/fi/cloudup/awsup/ami"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/kops/pkg/apis/kops"
@@ -276,7 +277,7 @@ func TestValidateInstanceGroupSpec(t *testing.T) {
 		CreationDate:   aws.String("2016-10-21T20:07:19.000Z"),
 		ImageId:        aws.String("ami-073c8c0760395aab8"),
 		Name:           aws.String("resolute"),
-		OwnerId:        aws.String(awsup.WellKnownAccountUbuntu),
+		OwnerId:        aws.String(ami.OwnerUbuntu),
 		RootDeviceName: aws.String("/dev/xvda"),
 		Architecture:   ec2types.ArchitectureValuesX8664,
 	})
@@ -377,7 +378,7 @@ func TestMixedInstancePolicies(t *testing.T) {
 		CreationDate:   aws.String("2016-10-21T20:07:19.000Z"),
 		ImageId:        aws.String("ami-073c8c0760395aab8"),
 		Name:           aws.String("resolute"),
-		OwnerId:        aws.String(awsup.WellKnownAccountUbuntu),
+		OwnerId:        aws.String(ami.OwnerUbuntu),
 		RootDeviceName: aws.String("/dev/xvda"),
 		Architecture:   ec2types.ArchitectureValuesX8664,
 	})
@@ -488,7 +489,7 @@ func TestInstanceMetadataOptions(t *testing.T) {
 		CreationDate:   aws.String("2016-10-21T20:07:19.000Z"),
 		ImageId:        aws.String("ami-073c8c0760395aab8"),
 		Name:           aws.String("resolute"),
-		OwnerId:        aws.String(awsup.WellKnownAccountUbuntu),
+		OwnerId:        aws.String(ami.OwnerUbuntu),
 		RootDeviceName: aws.String("/dev/xvda"),
 		Architecture:   ec2types.ArchitectureValuesX8664,
 	})

@@ -16,14 +16,33 @@ limitations under the License.
 
 package resources
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestBuildDumpPartial(t *testing.T) {
+	denied := errors.New("access denied")
 	trackers := map[string]*Resource{
 		"missing": nil,
+		"failed": {
+			Dumper: func(*DumpOperation, *Resource) error {
+				return denied
+			},
+		},
+		"good": {
+			Dumper: func(op *DumpOperation, _ *Resource) error {
+				op.Dump.Instances = append(op.Dump.Instances, &Instance{Name: "b"}, &Instance{Name: "a"})
+				return nil
+			},
+		},
 	}
+
 	d, err := BuildDump(t.Context(), nil, trackers)
-	if err != nil || len(d.Instances) != 0 {
-		t.Fatalf("BuildDump() = %+v, %v; want empty inventory", d, err)
+	if !errors.Is(err, denied) {
+		t.Fatalf("BuildDump() err = %v, want %v", err, denied)
+	}
+	if d == nil || len(d.Instances) != 2 || d.Instances[0].Name != "a" || d.Instances[1].Name != "b" {
+		t.Fatalf("BuildDump() instances = %+v, want sorted [a, b]", d)
 	}
 }

@@ -17,6 +17,8 @@ limitations under the License.
 // Package ami interprets AMI owners and names without loading the AWS cloud implementation.
 package ami
 
+import "k8s.io/kops/util/pkg/distributions"
+
 const (
 	OwnerAmazonLinux2023 = "137112412989"
 	OwnerDebian          = "136693071363"
@@ -44,4 +46,23 @@ func ResolveOwnerAlias(owner string) string {
 		return OwnerRockyLinux
 	}
 	return owner
+}
+
+// SSHUser resolves either an AMI's owner ID or an instance group's owner alias.
+// Copied AMIs may only identify the distribution by name.
+func SSHUser(owner, name string) string {
+	switch ResolveOwnerAlias(owner) {
+	case OwnerAmazonLinux2023, OwnerRedhat:
+		return "ec2-user"
+	case OwnerDebian:
+		return "admin"
+	case OwnerUbuntu:
+		return "ubuntu"
+	case OwnerFlatcar:
+		return "core"
+	case OwnerRockyLinux:
+		return "rocky"
+	}
+
+	return distributions.DefaultSSHUser(name)
 }

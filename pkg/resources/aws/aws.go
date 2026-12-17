@@ -539,8 +539,9 @@ func DumpInstance(op *resources.DumpOperation, r *resources.Resource) error {
 	imageInfo, err := getDumpState(op).getImageInfo(imageID)
 	if err != nil {
 		klog.Warningf("unable to fetch image %q: %v", imageID, err)
-	} else if imageInfo != nil {
+	} else if imageInfo != nil && imageInfo.SSHUser != "" {
 		i.SSHUser = imageInfo.SSHUser
+		i.SSHUserSource = resources.SSHUserBootImage
 	}
 
 	op.Dump.Instances = append(op.Dump.Instances, i)

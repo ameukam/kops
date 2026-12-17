@@ -134,24 +134,16 @@ func primaryUser(project string) string {
 	}
 }
 
-// DefaultUsers returns the name of the system users for this distribution
+// DefaultUsers returns the name of the system users for this distribution.
 func (d *Distribution) DefaultUsers() ([]string, error) {
-	switch d.project {
-	case "debian":
-		return []string{"admin", "root"}, nil
-	case "ubuntu":
-		return []string{"ubuntu", "root"}, nil
-	case "centos":
-		return []string{"centos"}, nil
-	case "rhel", "amazonlinux":
-		return []string{"ec2-user"}, nil
-	case "rocky":
-		return []string{"rocky"}, nil
-	case "flatcar":
-		return []string{"core"}, nil
-	default:
+	user := primaryUser(d.project)
+	if user == "" {
 		return nil, fmt.Errorf("unknown distro %v", d)
 	}
+	if d.IsDebianFamily() {
+		return []string{user, "root"}, nil
+	}
+	return []string{user}, nil
 }
 
 // HasLoopbackEtcResolvConf is true if systemd-resolved has put the loopback address 127.0.0.53 as a nameserver in /etc/resolv.conf
